@@ -324,6 +324,39 @@ data class AdminOwnerRemovalLog(
     val timestampMillis: Long = System.currentTimeMillis()
 )
 
+/** Enum defining the parent entity type of an uploaded media asset. */
+enum class MediaEntityType {
+    CAMPSITE_IMAGE, PROFILE_AVATAR
+}
+
+/**
+ * Represents an uploaded media asset across the platform for administrative moderation.
+ */
+data class UploadedMediaAsset(
+    val id: String = "",
+    val entityId: String = "",
+    val entityType: MediaEntityType = MediaEntityType.CAMPSITE_IMAGE,
+    val entityName: String = "",
+    val ownerId: String = "",
+    val imageUrl: String = "",
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+/**
+ * Represents an administrative audit log entry for image removals.
+ */
+data class AdminImageRemovalLog(
+    val id: String = "",
+    val adminId: String = "",
+    val adminName: String = "",
+    val entityId: String = "",
+    val entityType: MediaEntityType = MediaEntityType.CAMPSITE_IMAGE,
+    val entityName: String = "",
+    val imageUrl: String = "",
+    val reason: String = "Administrative image moderation",
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
 /**
  * Enum defining the delivery status of a direct message between owner and entrant.
  */

@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.solace_temp.data.AppRepository
 import com.example.solace_temp.models.AccountStatus
+import com.example.solace_temp.models.MediaEntityType
 import com.example.solace_temp.models.ReservationStatus
 import com.example.solace_temp.models.UserRole
 
@@ -207,6 +208,27 @@ fun AdminProfileDetailsScreen(
                     Text("Phone: ${targetUser.phone.ifBlank { "Not provided" }}", style = MaterialTheme.typography.bodyMedium)
                     Text("Role: ${targetUser.role.name}", style = MaterialTheme.typography.bodyMedium)
                     Text("Registered: ${formatDateMillis(targetUser.registrationDateMillis)}", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+
+                    if (!targetUser.profileImageUrl.isNullOrBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        TextButton(
+                            onClick = {
+                                repository.removeImageAsAdmin(
+                                    adminId = currentProfile.deviceId,
+                                    adminName = currentProfile.name,
+                                    entityId = targetUser.deviceId,
+                                    entityType = MediaEntityType.PROFILE_AVATAR
+                                ) {
+                                    removalFeedback = "Profile avatar image was successfully removed and unlinked."
+                                }
+                            },
+                            modifier = Modifier.testTag("admin_remove_profile_avatar")
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Remove Avatar Image", modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Remove Avatar Image", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
 
