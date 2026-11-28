@@ -48,8 +48,10 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledIconButton
@@ -96,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.solace_temp.data.AppRepository
 import com.example.solace_temp.models.CampsiteRemovalDependencies
+import com.example.solace_temp.models.CampsiteReview
 import com.example.solace_temp.models.UserRole
 import com.example.solace_temp.ui.components.LocalReduceMotion
 import com.example.solace_temp.ui.components.PerspectivePageTransition
@@ -696,6 +699,178 @@ fun CampsiteDetailsScreen(
                             }
                         }
                     }
+                }
+
+                // ── 5. RATINGS & REVIEWS CARD ──────────────────────────────────────────
+                val allCampsiteReviews by repository.campsiteReviews.collectAsState(initial = emptyList())
+                val siteReviews = allCampsiteReviews.filter { it.campsiteId == campsite.id && !it.isRemoved }
+                var reviewToRemove by remember { mutableStateOf<CampsiteReview?>(null) }
+                var reviewRemovalReason by remember { mutableStateOf("") }
+                var reviewRemovalError by remember { mutableStateOf<String?>(null) }
+                var reviewRemovalFeedback by remember { mutableStateOf<String?>(null) }
+
+                Card(
+                    shape = SolaceCardShape,
+                    colors = solaceCardColors(),
+                    border = solaceCardBorder(),
+                    elevation = solaceCardElevation(),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(SolaceTokens.SpaceXL),
+                        verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceSM)
+                    ) {
+                        Text(
+                            text = "GUEST REVIEWS",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Neutral500
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Ratings & Reviews (${campsite.ratingCount})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Neutral900
+                            )
+                            Text(
+                                text = "★ ${campsite.rating}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = SolaceRed
+                            )
+                        }
+
+                        reviewRemovalFeedback?.let { feedback ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.fillMaxWidth().testTag("review_removal_feedback")
+                            ) {
+                                Text(
+                                    text = feedback,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+
+                        if (siteReviews.isEmpty()) {
+                            Text(
+                                text = "No guest reviews posted yet for this campsite.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Neutral700
+                            )
+                        } else {
+                            siteReviews.forEach { review ->
+                                Card(
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth().testTag("review_card_${review.id}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "${review.authorName.ifBlank { review.authorId }} · ★ ${review.rating}",
+                                                fontWeight = FontWeight.Bold,
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                            if (profile.isAdmin || profile.role == UserRole.ADMIN) {
+                                                TextButton(
+                                                    onClick = {
+                                                        reviewRemovalReason = ""
+                                                        reviewRemovalError = null
+                                                        reviewToRemove = review
+                                                    },
+                                                    modifier = Modifier.testTag("admin_remove_review_${review.id}")
+                                                ) {
+                                                    Text("Remove Rating/Review", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                        }
+                                        if (review.reviewText.isNotBlank()) {
+                                            Text(
+                                                text = "\"${review.reviewText}\"",
+                                                style = MaterialTheme.typography.bodyMedium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (reviewToRemove != null) {
+                    val targetRev = reviewToRemove!!
+                    AlertDialog(
+                        onDismissRequest = { reviewToRemove = null },
+                        title = { Text("Confirm Rating & Review Removal", fontWeight = FontWeight.Bold) },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Are you sure you want to remove the rating (★ ${targetRev.rating}) and review by ${targetRev.authorName}?")
+                                Text("• Both rating and review will be soft-deleted / archived for audit tracking.", style = MaterialTheme.typography.bodySmall)
+                                Text("• Campsite average rating and count will be automatically recalculated.", style = MaterialTheme.typography.bodySmall)
+                                Spacer(Modifier.height(4.dp))
+                                OutlinedTextField(
+                                    value = reviewRemovalReason,
+                                    onValueChange = {
+                                        reviewRemovalReason = it
+                                        reviewRemovalError = null
+                                    },
+                                    label = { Text("Stated Policy Violation Reason (Required)") },
+                                    modifier = Modifier.fillMaxWidth().testTag("review_violation_reason_input"),
+                                    singleLine = true
+                                )
+                                reviewRemovalError?.let { err ->
+                                    Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    if (reviewRemovalReason.isBlank()) {
+                                        reviewRemovalError = "A stated policy violation reason is required."
+                                        return@Button
+                                    }
+                                    reviewToRemove = null
+                                    repository.removeCampsiteRatingReviewAsAdmin(
+                                        adminId = profile.deviceId,
+                                        adminName = profile.name,
+                                        reviewId = targetRev.id,
+                                        reason = reviewRemovalReason
+                                    ) { result ->
+                                        result.fold(
+                                            onSuccess = {
+                                                reviewRemovalFeedback = "Rating & review successfully removed. Campsite rating updated."
+                                            },
+                                            onFailure = { err ->
+                                                reviewRemovalFeedback = "Error: ${err.localizedMessage}"
+                                            }
+                                        )
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.testTag("confirm_remove_review")
+                            ) { Text("Remove Rating & Review") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { reviewToRemove = null }) { Text("Cancel") }
+                        }
+                    )
                 }
 
                 // ── 5. ACTIVE LOTTERY STATUS CARD ───────────────────────────────────
