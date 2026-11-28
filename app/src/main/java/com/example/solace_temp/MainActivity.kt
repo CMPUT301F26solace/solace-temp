@@ -181,7 +181,8 @@ fun SolaceCampsiteApp() {
                         currentRoute?.startsWith("campsite_reservation") == true ->
                             navItems.find { it == BottomNavItem.EntrantNotifications } ?: navItems.first()
                         currentRoute?.startsWith("lottery") == true ||
-                            currentRoute?.startsWith("owner_waitlist") == true ->
+                            currentRoute?.startsWith("owner_waitlist") == true ||
+                            currentRoute == AppScreen.OwnerSentNotifications.route ->
                             navItems.find { it == BottomNavItem.OwnerLottery } ?: navItems.first()
                         else -> navItems.first()
                     }
@@ -305,7 +306,14 @@ fun SolaceCampsiteApp() {
                         repository = repository,
                         onSelectLottery = { lotteryId -> navController.navigate("lottery_details/$lotteryId") },
                         onOpenCalendar = { navController.navigate(AppScreen.OwnerCalendar.route) },
-                        onOpenReservations = { navController.navigate(AppScreen.OwnerReservations.route) }
+                        onOpenReservations = { navController.navigate(AppScreen.OwnerReservations.route) },
+                        onOpenSentNotifications = { navController.navigate(AppScreen.OwnerSentNotifications.route) }
+                    )
+                }
+                composable(AppScreen.OwnerSentNotifications.route) {
+                    OwnerSentNotificationsScreen(
+                        repository = repository,
+                        onBack = { navController.popBackStack() }
                     )
                 }
                 composable("lottery_details/{lotteryId}") { backStackEntry ->

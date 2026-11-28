@@ -6,6 +6,7 @@
 package com.example.solace_temp.validation
 
 import com.example.solace_temp.models.AccountStatus
+import com.example.solace_temp.models.BroadcastNotification
 import com.example.solace_temp.models.Lottery
 import com.example.solace_temp.models.Profile
 import org.junit.Assert.assertEquals
@@ -90,5 +91,32 @@ class WaitlistNotificationRulesTest {
     @Test
     fun validOwnerMessageCanBeSent() {
         assertNull(WaitlistNotificationRules.sendError(lottery, "owner", "Reminder", "Hi", listOf("entrant-1")))
+    }
+
+    @Test
+    fun sentListOnlyIncludesTheOwnersBroadcastsNewestFirst() {
+        val older = BroadcastNotification(id = "b1", ownerId = "owner", sentAtMillis = 1_000)
+        val newer = BroadcastNotification(id = "b2", ownerId = "owner", sentAtMillis = 2_000)
+        val otherOwner = BroadcastNotification(id = "b3", ownerId = "someone-else", sentAtMillis = 3_000)
+
+        assertEquals(
+            listOf("b2", "b1"),
+            WaitlistNotificationRules.sentBy("owner", listOf(older, otherOwner, newer)).map { it.id }
+        )
+    }
+
+    @Test
+    fun shortMessagePreviewIsUnchanged() {
+        assertEquals("Gates open at 9.", WaitlistNotificationRules.preview("Gates open at 9."))
+    }
+
+    @Test
+    fun longMessagePreviewIsShortened() {
+        assertEquals("Gates open…", WaitlistNotificationRules.preview("Gates open at 9 tomorrow", maxLength = 10))
+    }
+
+    @Test
+    fun previewKeepsMessageOnOneLine() {
+        assertEquals("Line one line two", WaitlistNotificationRules.preview("Line one\n\nline two"))
     }
 }

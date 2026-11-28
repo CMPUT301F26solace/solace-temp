@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
@@ -115,7 +116,8 @@ fun OwnerLotteriesScreen(
     repository: AppRepository,
     onSelectLottery: (String) -> Unit,
     onOpenCalendar: () -> Unit = {},
-    onOpenReservations: () -> Unit = {}
+    onOpenReservations: () -> Unit = {},
+    onOpenSentNotifications: () -> Unit = {}
 ) {
     val profile by repository.currentProfile.collectAsState()
     val lotteries by repository.lotteries.collectAsState()
@@ -255,6 +257,26 @@ fun OwnerLotteriesScreen(
                         Spacer(Modifier.width(SolaceTokens.SpaceSM))
                         Text("Reservations", style = MaterialTheme.typography.labelLarge)
                     }
+                }
+                Spacer(Modifier.height(SolaceTokens.SpaceSM))
+                Button(
+                    onClick = onOpenSentNotifications,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("btn_lottery_sent_notifications"),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SolaceRed,
+                        contentColor = Color.White
+                    ),
+                    shape = RoundedCornerShape(SolaceTokens.RadiusMD)
+                ) {
+                    Icon(
+                        Icons.Default.Notifications,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(SolaceTokens.SpaceSM))
+                    Text("Sent Notifications", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
