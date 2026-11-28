@@ -225,7 +225,10 @@ fun SolaceCampsiteApp() {
                     )
                 }
                 composable(BottomNavItem.EntrantQrScan.route) {
-                    TeammatePlaceholderScreen("Scan Promotional QR Code", "US 01.12.01")
+                    QrScanScreen(
+                        repository = repository,
+                        onOpenCampsite = { id -> navController.navigate("campsite_details/$id") }
+                    )
                 }
 
                 // Lottery Notifications & Invitations
