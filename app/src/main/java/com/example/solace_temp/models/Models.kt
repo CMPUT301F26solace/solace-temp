@@ -104,6 +104,7 @@ data class Campsite(
     val maxOccupancy: Int = 4,
     val pricePerNight: Double = 45.0,
     val rating: Double = 4.8,
+    val ratingCount: Int = 1,
     val imageUrl: String? = null,
     val amenities: List<String> = emptyList(),
     val status: CampsiteStatus = CampsiteStatus.ACTIVE,
@@ -354,6 +355,41 @@ data class AdminImageRemovalLog(
     val entityName: String = "",
     val imageUrl: String = "",
     val reason: String = "Administrative image moderation",
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+/**
+ * Represents a grouped rating and review submitted for a campsite.
+ * Removing either the rating or review removes both (grouped together).
+ */
+data class CampsiteReview(
+    val id: String = "",
+    val campsiteId: String = "",
+    val campsiteName: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val rating: Double = 5.0,
+    val reviewText: String = "",
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val isRemoved: Boolean = false, // Soft-delete / archived for audit tracking
+    val removalReason: String? = null
+)
+
+/**
+ * Represents an administrative audit log entry for campsite rating and review removals.
+ */
+data class AdminRatingRemovalLog(
+    val id: String = "",
+    val adminId: String = "",
+    val adminName: String = "",
+    val campsiteId: String = "",
+    val campsiteName: String = "",
+    val reviewId: String = "",
+    val authorId: String = "",
+    val authorName: String = "",
+    val rating: Double = 0.0,
+    val reviewText: String = "",
+    val reason: String = "Policy violation",
     val timestampMillis: Long = System.currentTimeMillis()
 )
 

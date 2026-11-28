@@ -97,6 +97,29 @@ interface AppRepository {
     val adminImageRemovalLogs: StateFlow<List<AdminImageRemovalLog>>
         get() = MutableStateFlow(emptyList())
 
+    /** Grouped campsite ratings and reviews submitted by entrants. */
+    val campsiteReviews: StateFlow<List<CampsiteReview>>
+        get() = MutableStateFlow(emptyList())
+
+    /** Administrative audit logs for rating and review removals. */
+    val adminRatingRemovalLogs: StateFlow<List<AdminRatingRemovalLog>>
+        get() = MutableStateFlow(emptyList())
+
+    /**
+     * Soft-deletes/archives a grouped campsite rating & review as an administrator,
+     * automatically recalculating the campsite's average rating and total rating count,
+     * and recording an administrative audit log.
+     */
+    fun removeCampsiteRatingReviewAsAdmin(
+        adminId: String,
+        adminName: String,
+        reviewId: String,
+        reason: String,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        onResult(Result.success(Unit))
+    }
+
     /**
      * Removes or deactivates a user profile as an administrator, revoking credentials and resolving dependent relationships.
      */
@@ -849,6 +872,107 @@ object MockAppRepository : AppRepository {
             timestampMillis = System.currentTimeMillis()
         )
         _adminImageRemovalLogs.update { it + audit }
+
+        onResult(Result.success(Unit))
+    }
+
+    private val _campsiteReviews = MutableStateFlow(
+        listOf(
+            CampsiteReview(
+                id = "review-101",
+                campsiteId = "camp-banff-01",
+                campsiteName = "Tunnel Mountain Village I",
+                authorId = "user-2",
+                authorName = "Jordan Reed",
+                rating = 5.0,
+                reviewText = "Incredible mountain views and very clean bear lockers. Loved our stay!",
+                timestampMillis = System.currentTimeMillis() - 86400000L * 3
+            ),
+            CampsiteReview(
+                id = "review-102",
+                campsiteId = "camp-banff-01",
+                campsiteName = "Tunnel Mountain Village I",
+                authorId = "user-3",
+                authorName = "Chris Taylor",
+                rating = 1.0,
+                reviewText = "Fake spam rating: terrible site don't go here!!!",
+                timestampMillis = System.currentTimeMillis() - 86400000L * 1
+            ),
+            CampsiteReview(
+                id = "review-201",
+                campsiteId = "camp-hinton-02",
+                campsiteName = "Hinton-Grande Cache Pines",
+                authorId = "user-4",
+                authorName = "Morgan Lee",
+                rating = 4.5,
+                reviewText = "Great RV accessibility and warm showers. Tennis court was a nice bonus.",
+                timestampMillis = System.currentTimeMillis() - 86400000L * 5
+            )
+        )
+    )
+
+    override val campsiteReviews: StateFlow<List<CampsiteReview>> = _campsiteReviews.asStateFlow()
+
+    private val _adminRatingRemovalLogs = MutableStateFlow<List<AdminRatingRemovalLog>>(emptyList())
+    override val adminRatingRemovalLogs: StateFlow<List<AdminRatingRemovalLog>> = _adminRatingRemovalLogs.asStateFlow()
+
+    override fun removeCampsiteRatingReviewAsAdmin(
+        adminId: String,
+        adminName: String,
+        reviewId: String,
+        reason: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val targetReview = _campsiteReviews.value.find { it.id == reviewId }
+        if (targetReview == null) {
+            onResult(Result.failure(IllegalArgumentException("Rating/review not found.")))
+            return
+        }
+
+        // 1. Soft-delete / archive grouped rating & review for audit tracking
+        _campsiteReviews.update { list ->
+            list.map {
+                if (it.id == reviewId) {
+                    it.copy(isRemoved = true, removalReason = reason)
+                } else it
+            }
+        }
+
+        // 2. Automatically recalculate campsite's average rating and total rating count
+        val campsiteId = targetReview.campsiteId
+        val activeReviews = _campsiteReviews.value.filter { it.campsiteId == campsiteId && !it.isRemoved }
+
+        val newCount = activeReviews.size
+        val newAverage = if (newCount > 0) {
+            (activeReviews.sumOf { it.rating } / newCount * 10.0).let { Math.round(it) / 10.0 }
+        } else {
+            4.8 // Default fallback rating if no active reviews remain
+        }
+
+        _campsites.update { list ->
+            list.map { site ->
+                if (site.id == campsiteId) {
+                    site.copy(rating = newAverage, ratingCount = newCount)
+                } else site
+            }
+        }
+
+        // 3. Log administrative audit action
+        val audit = AdminRatingRemovalLog(
+            id = "rate-rem-${UUID.randomUUID().toString().take(8)}",
+            adminId = adminId,
+            adminName = adminName.ifBlank { "Admin" },
+            campsiteId = targetReview.campsiteId,
+            campsiteName = targetReview.campsiteName,
+            reviewId = targetReview.id,
+            authorId = targetReview.authorId,
+            authorName = targetReview.authorName,
+            rating = targetReview.rating,
+            reviewText = targetReview.reviewText,
+            reason = reason.ifBlank { "Policy violation" },
+            timestampMillis = System.currentTimeMillis()
+        )
+        _adminRatingRemovalLogs.update { it + audit }
 
         onResult(Result.success(Unit))
     }
