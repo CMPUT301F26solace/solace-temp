@@ -27,7 +27,7 @@ fun AdminLogsTabScreen(
     onBack: () -> Unit = {}
 ) {
     var selectedTabIndex by remember { mutableIntStateOf(0) }
-    val tabs = listOf("Communication Logs", "Notification Logs")
+    val tabs = listOf("Communication Logs", "Notification Logs", "Media Directory")
 
     Column(modifier = Modifier.fillMaxSize()) {
         PrimaryTabRow(
@@ -47,6 +47,7 @@ fun AdminLogsTabScreen(
         when (selectedTabIndex) {
             0 -> AdminMessageLogsScreen(repository = repository, onBack = onBack)
             1 -> AdminNotificationLogsScreen(repository = repository, onBack = onBack)
+            2 -> AdminMediaScreen(repository = repository, onBack = onBack)
         }
     }
 }

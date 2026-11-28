@@ -22,9 +22,13 @@ import com.example.solace_temp.validation.WaitlistNotificationRules
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
+import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
@@ -352,6 +356,97 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 if (error != null || snapshot == null) return@addSnapshotListener
                 _ownerEntrantMessages.value = snapshot.toObjects(OwnerEntrantMessage::class.java)
             }
+    }
+
+    private val _adminImageRemovalLogs = MutableStateFlow<List<AdminImageRemovalLog>>(emptyList())
+    override val adminImageRemovalLogs: StateFlow<List<AdminImageRemovalLog>> = _adminImageRemovalLogs.asStateFlow()
+
+    override val uploadedMediaAssets: StateFlow<List<UploadedMediaAsset>> = combine(
+        _campsites,
+        _profiles
+    ) { sites, profs ->
+        val siteAssets = sites.filter { !it.imageUrl.isNullOrBlank() }.map { site ->
+            UploadedMediaAsset(
+                id = "asset-camp-${site.id}",
+                entityId = site.id,
+                entityType = MediaEntityType.CAMPSITE_IMAGE,
+                entityName = site.name,
+                ownerId = site.ownerId,
+                imageUrl = site.imageUrl!!,
+                timestampMillis = site.dateCreatedMillis
+            )
+        }
+        val profileAssets = profs.filter { !it.profileImageUrl.isNullOrBlank() }.map { prof ->
+            UploadedMediaAsset(
+                id = "asset-prof-${prof.deviceId}",
+                entityId = prof.deviceId,
+                entityType = MediaEntityType.PROFILE_AVATAR,
+                entityName = prof.name.ifBlank { prof.deviceId },
+                ownerId = prof.deviceId,
+                imageUrl = prof.profileImageUrl!!,
+                timestampMillis = prof.registrationDateMillis
+            )
+        }
+        siteAssets + profileAssets
+    }.stateIn(
+        scope = GlobalScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
+
+    override fun removeImageAsAdmin(
+        adminId: String,
+        adminName: String,
+        entityId: String,
+        entityType: MediaEntityType,
+        reason: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        var entityName = ""
+        var targetImageUrl = ""
+
+        if (entityType == MediaEntityType.CAMPSITE_IMAGE) {
+            val site = _campsites.value.find { it.id == entityId }
+            entityName = site?.name ?: entityId
+            targetImageUrl = site?.imageUrl ?: ""
+
+            _campsites.update { list ->
+                list.map {
+                    if (it.id == entityId) it.copy(imageUrl = null) else it
+                }
+            }
+
+            db.collection("campsites").document(entityId)
+                .update("imageUrl", null)
+        } else if (entityType == MediaEntityType.PROFILE_AVATAR) {
+            val profile = _profiles.value.find { it.deviceId == entityId }
+            entityName = profile?.name ?: entityId
+            targetImageUrl = profile?.profileImageUrl ?: ""
+
+            _profiles.update { list ->
+                list.map {
+                    if (it.deviceId == entityId) it.copy(profileImageUrl = null) else it
+                }
+            }
+
+            db.collection("profiles").document(entityId)
+                .update("profileImageUrl", null)
+        }
+
+        val audit = AdminImageRemovalLog(
+            id = "img-rem-${UUID.randomUUID().toString().take(8)}",
+            adminId = adminId,
+            adminName = adminName.ifBlank { "Admin" },
+            entityId = entityId,
+            entityType = entityType,
+            entityName = entityName,
+            imageUrl = targetImageUrl,
+            reason = reason.ifBlank { "Administrative image moderation" },
+            timestampMillis = System.currentTimeMillis()
+        )
+        _adminImageRemovalLogs.update { it + audit }
+
+        onResult(Result.success(Unit))
     }
 
     /** Switches the local and remote profile role. */

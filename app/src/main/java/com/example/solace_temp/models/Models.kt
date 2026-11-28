@@ -295,6 +295,69 @@ data class SystemNotificationLog(
 )
 
 /**
+ * Represents an administrative audit trail record for user profile removals.
+ */
+data class AdminProfileRemovalLog(
+    val id: String = "",
+    val adminId: String = "",
+    val adminName: String = "",
+    val targetUserId: String = "",
+    val targetUserName: String = "",
+    val targetUserEmail: String = "",
+    val reason: String = "Administrative profile removal",
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+/**
+ * Represents an administrative audit log entry for campsite owner policy enforcement removals.
+ */
+data class AdminOwnerRemovalLog(
+    val id: String = "",
+    val adminId: String = "",
+    val adminName: String = "",
+    val targetOwnerId: String = "",
+    val targetOwnerName: String = "",
+    val targetOwnerEmail: String = "",
+    val policyViolationReason: String = "",
+    val affectedCampsitesCount: Int = 0,
+    val affectedEntrantsNotifiedCount: Int = 0,
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+/** Enum defining the parent entity type of an uploaded media asset. */
+enum class MediaEntityType {
+    CAMPSITE_IMAGE, PROFILE_AVATAR
+}
+
+/**
+ * Represents an uploaded media asset across the platform for administrative moderation.
+ */
+data class UploadedMediaAsset(
+    val id: String = "",
+    val entityId: String = "",
+    val entityType: MediaEntityType = MediaEntityType.CAMPSITE_IMAGE,
+    val entityName: String = "",
+    val ownerId: String = "",
+    val imageUrl: String = "",
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+/**
+ * Represents an administrative audit log entry for image removals.
+ */
+data class AdminImageRemovalLog(
+    val id: String = "",
+    val adminId: String = "",
+    val adminName: String = "",
+    val entityId: String = "",
+    val entityType: MediaEntityType = MediaEntityType.CAMPSITE_IMAGE,
+    val entityName: String = "",
+    val imageUrl: String = "",
+    val reason: String = "Administrative image moderation",
+    val timestampMillis: Long = System.currentTimeMillis()
+)
+
+/**
  * Enum defining the delivery status of a direct message between owner and entrant.
  */
 enum class MessageDeliveryStatus {
