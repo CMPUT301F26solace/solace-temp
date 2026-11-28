@@ -69,6 +69,14 @@ interface AppRepository {
     val notificationLogsError: StateFlow<String?>
         get() = MutableStateFlow(null)
 
+    /** Waitlist notifications sent by the current owner, newest first. */
+    val sentBroadcasts: StateFlow<List<BroadcastNotification>>
+        get() = MutableStateFlow(emptyList())
+
+    /** Null when sent notifications load successfully, otherwise a user-readable error. */
+    val sentBroadcastsError: StateFlow<String?>
+        get() = MutableStateFlow(null)
+
     /** Logs an administrator reviewing a conversation thread. */
     fun logAdminAuditAccess(
         adminId: String,
@@ -689,6 +697,10 @@ object MockAppRepository : AppRepository {
     private val _notificationLogsError = MutableStateFlow<String?>(null)
     override val notificationLogsError: StateFlow<String?> = _notificationLogsError.asStateFlow()
 
+    /** Waitlist notifications sent from this mock profile. */
+    private val _sentBroadcasts = MutableStateFlow<List<BroadcastNotification>>(emptyList())
+    override val sentBroadcasts: StateFlow<List<BroadcastNotification>> = _sentBroadcasts.asStateFlow()
+
     private val _adminAuditLogs = MutableStateFlow<List<AdminAuditAccessLog>>(emptyList())
     override val adminAuditLogs: StateFlow<List<AdminAuditAccessLog>> = _adminAuditLogs.asStateFlow()
 
@@ -938,6 +950,7 @@ object MockAppRepository : AppRepository {
             )
         }
         _notifications.update { list -> newNotifications + list }
+        _sentBroadcasts.update { list -> listOf(broadcast) + list }
         onResult(Result.success(broadcast))
     }
 

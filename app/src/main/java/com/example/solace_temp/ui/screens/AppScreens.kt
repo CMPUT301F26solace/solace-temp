@@ -35,6 +35,7 @@ sealed class AppScreen(val route: String) {
     }
     object OwnerCalendar : AppScreen("owner_calendar")
     object OwnerReservations : AppScreen("owner_reservations")
+    object OwnerSentNotifications : AppScreen("owner_sent_notifications")
 }
 
 // =========================================================================

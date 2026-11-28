@@ -176,6 +176,13 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     private val _notificationLogsError = MutableStateFlow<String?>(null)
     override val notificationLogsError: StateFlow<String?> = _notificationLogsError.asStateFlow()
 
+    /** Mutable flow containing the waitlist notifications this owner has sent. */
+    private val _sentBroadcasts = MutableStateFlow<List<BroadcastNotification>>(emptyList())
+    override val sentBroadcasts: StateFlow<List<BroadcastNotification>> = _sentBroadcasts.asStateFlow()
+
+    private val _sentBroadcastsError = MutableStateFlow<String?>(null)
+    override val sentBroadcastsError: StateFlow<String?> = _sentBroadcastsError.asStateFlow()
+
     private val _adminAuditLogs = MutableStateFlow<List<AdminAuditAccessLog>>(emptyList())
     override val adminAuditLogs: StateFlow<List<AdminAuditAccessLog>> = _adminAuditLogs.asStateFlow()
 
@@ -206,6 +213,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         listenToReservations()
         listenToNotifications()
         listenToOwnerEntrantMessages()
+        listenToSentBroadcasts()
     }
 
     /** Sets up a Firestore listener for the current user's profile document. */
@@ -317,6 +325,23 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
                 _notifications.value = snapshot.toObjects(AppNotification::class.java)
+            }
+    }
+
+    /** Sets up a Firestore listener for the waitlist notifications sent from this device. */
+    private fun listenToSentBroadcasts() {
+        db.collection("broadcasts")
+            .whereEqualTo("ownerId", deviceId)
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) {
+                    _sentBroadcastsError.value = error?.localizedMessage ?: "Could not load sent notifications."
+                    return@addSnapshotListener
+                }
+                _sentBroadcastsError.value = null
+                _sentBroadcasts.value = WaitlistNotificationRules.sentBy(
+                    deviceId,
+                    snapshot.toObjects(BroadcastNotification::class.java)
+                )
             }
     }
 
