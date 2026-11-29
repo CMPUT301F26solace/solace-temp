@@ -1,3 +1,4 @@
 <resources>
     <string name="app_name">solace_temp</string>
+    <string name="qr_scan_cancel">Cancel</string>
 </resources>
