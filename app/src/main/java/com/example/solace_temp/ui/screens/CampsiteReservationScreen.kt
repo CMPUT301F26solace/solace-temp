@@ -6,11 +6,18 @@
 package com.example.solace_temp.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.solace_temp.data.AppRepository
+import com.example.solace_temp.ui.components.CampsiteRulesAgreementSection
+import com.example.solace_temp.ui.components.DEFAULT_CAMPSITE_RULES_AND_POLICY
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -22,10 +29,20 @@ fun CampsiteReservationScreen(
     notificationId: String,
     onReservationConfirmed: (startDate: String, endDate: String, onError: (String) -> Unit) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    rulesAndPolicy: String = "",
+    repository: AppRepository? = null
 ) {
+    val campsitesFlow = remember(repository) { repository?.campsites ?: MutableStateFlow(emptyList()) }
+    val campsites by campsitesFlow.collectAsState()
+    val targetCampsite = campsites.find { it.id == campsiteId }
+    val resolvedRules = targetCampsite?.rulesAndPolicy?.takeIf { it.isNotBlank() }
+        ?: rulesAndPolicy.takeIf { it.isNotBlank() }
+        ?: DEFAULT_CAMPSITE_RULES_AND_POLICY
+
     var startDate by remember { mutableStateOf("2027-07-01") }
     var endDate by remember { mutableStateOf("2027-07-07") }
+    var agreedToRules by remember(campsiteId, notificationId) { mutableStateOf(false) }
     var isSubmitting by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -40,7 +57,8 @@ fun CampsiteReservationScreen(
             modifier = modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(16.dp),
+                .padding(16.dp)
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.Start
         ) {
@@ -71,6 +89,15 @@ fun CampsiteReservationScreen(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            CampsiteRulesAgreementSection(
+                rulesAndPolicy = resolvedRules,
+                agreedToRules = agreedToRules,
+                onAgreedChange = {
+                    agreedToRules = it
+                    errorMessage = null
+                }
+            )
+
             errorMessage?.let { error ->
                 Text(
                     text = error,
@@ -79,7 +106,7 @@ fun CampsiteReservationScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.weight(1f))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -95,6 +122,10 @@ fun CampsiteReservationScreen(
 
                 Button(
                     onClick = {
+                        if (!agreedToRules) {
+                            errorMessage = "You must agree to the campsite rules and policies before confirming."
+                            return@Button
+                        }
                         val trimmedStart = startDate.trim()
                         val trimmedEnd = endDate.trim()
                         val validationError = validateDateRange(trimmedStart, trimmedEnd)
@@ -110,8 +141,10 @@ fun CampsiteReservationScreen(
                             errorMessage = message
                         }
                     },
-                    enabled = !isSubmitting && startDate.isNotBlank() && endDate.isNotBlank(),
-                    modifier = Modifier.weight(1f)
+                    enabled = !isSubmitting && startDate.isNotBlank() && endDate.isNotBlank() && agreedToRules,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("btn_confirm_booking")
                 ) {
                     if (isSubmitting) {
                         CircularProgressIndicator(

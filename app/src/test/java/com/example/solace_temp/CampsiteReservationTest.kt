@@ -57,4 +57,17 @@ class CampsiteReservationTest {
 
         assertFalse("Winning notification should be removed after booking", notificationStillExists)
     }
+
+    @Test
+    fun testCreateReservation_rejectsWhenRulesNotAgreed() = runBlocking {
+        val result = MockAppRepository.createReservation(
+            campsiteId = "camp_003",
+            notificationId = "notif_win_003",
+            startDate = "2026-09-01",
+            endDate = "2026-09-03",
+            agreedToRules = false
+        )
+
+        assertFalse("Reservation must be rejected when agreedToRules is false", result)
+    }
 }

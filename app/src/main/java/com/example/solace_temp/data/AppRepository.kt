@@ -262,6 +262,26 @@ interface AppRepository {
     }
 
     /**
+     * Cancels an active campsite reservation on behalf of the campsite owner (or authorized admin),
+     * freeing its booked dates and notifying the entrant.
+     *
+     * @param reservationId The unique confirmation ID of the reservation to cancel.
+     * @param reason Optional explanation provided by the owner for the cancellation.
+     * @param onResult Callback receiving a [CancellationOutcome] on success, or an error if cancellation fails.
+     */
+    fun cancelReservationAsOwner(
+        reservationId: String,
+        reason: String = "",
+        onResult: (Result<CancellationOutcome>) -> Unit
+    ) {
+        onResult(
+            Result.failure(
+                UnsupportedOperationException("Owner reservation cancellation is not supported by this repository.")
+            )
+        )
+    }
+
+    /**
      * Sends an owner-written notification to the entrants on a lottery's waitlist and saves a
      * record of the broadcast. Entrants who opted out of notifications are skipped.
      *
@@ -331,6 +351,7 @@ interface AppRepository {
         lotteryId: String,
         checkInMillis: Long,
         checkOutMillis: Long,
+        agreedToRules: Boolean = true,
         onResult: (String?) -> Unit
     ) {
         onResult("Booking is not supported by this repository.")
@@ -507,6 +528,18 @@ interface AppRepository {
         startDate: String,
         endDate: String
     ): Boolean
+
+    suspend fun createReservation(
+        campsiteId: String,
+        notificationId: String,
+        startDate: String,
+        endDate: String,
+        agreedToRules: Boolean = true
+    ): Boolean = if (!agreedToRules) {
+        false
+    } else {
+        createReservation(campsiteId, notificationId, startDate, endDate)
+    }
 
     /**
      * Marks notifications as seen by the current entrant.
@@ -1174,6 +1207,96 @@ object MockAppRepository : AppRepository {
         )
     }
 
+    /**
+     * Simulates an owner (or authorized admin) cancelling an upcoming active reservation,
+     * freeing its booked dates and notifying the entrant.
+     */
+    override fun cancelReservationAsOwner(
+        reservationId: String,
+        reason: String,
+        onResult: (Result<CancellationOutcome>) -> Unit
+    ) {
+        val currentProfile = _currentProfile.value
+        val currentUserId = currentProfile.deviceId
+        val target = _reservations.value.find { it.id == reservationId }
+        if (target == null) {
+            onResult(Result.failure(NoSuchElementException("Reservation not found.")))
+            return
+        }
+
+        val campsite = _campsites.value.find { it.id == target.campsiteId }
+        val isOwner = target.ownerId == currentUserId || (campsite != null && campsite.ownerId == currentUserId)
+        val isAuthorizedAdmin = currentProfile.isAdmin && currentProfile.role == UserRole.ADMIN
+
+        when {
+            !isOwner && !isAuthorizedAdmin -> {
+                onResult(Result.failure(SecurityException("Only the campsite owner can cancel this reservation.")))
+                return
+            }
+            target.status != ReservationStatus.ACTIVE -> {
+                onResult(Result.failure(IllegalStateException("This reservation is already ${target.status.name.lowercase()}.")))
+                return
+            }
+            !target.isUpcomingAndCancellable() -> {
+                onResult(Result.failure(IllegalStateException("Only upcoming active reservations can be cancelled.")))
+                return
+            }
+        }
+
+        val cancelledAt = System.currentTimeMillis()
+        val cancelledReservation = target.copy(
+            status = ReservationStatus.CANCELLED,
+            cancelledAtMillis = cancelledAt
+        )
+
+        _reservations.update { list ->
+            list.map { if (it.id == reservationId) cancelledReservation else it }
+        }
+
+        val dateSummary = when {
+            cancelledReservation.bookedDates.isEmpty() -> "Dates not specified"
+            cancelledReservation.bookedDates.size == 1 -> cancelledReservation.bookedDates.first()
+            else -> "${cancelledReservation.bookedDates.first()} to ${cancelledReservation.bookedDates.last()}"
+        }
+        val formattedTime = SimpleDateFormat("MMM dd, yyyy · h:mm a", Locale.getDefault())
+            .format(Date(cancelledAt))
+        val siteName = cancelledReservation.campsiteName.ifBlank {
+            campsite?.name?.ifBlank { null } ?: "Campsite Reservation"
+        }
+        val trimmedReason = reason.trim()
+        val reasonSuffix = if (trimmedReason.isNotEmpty()) " Reason: $trimmedReason" else ""
+
+        val notificationDelivered = if (cancelledReservation.entrantId.isNotBlank()) {
+            val entrantNotification = AppNotification(
+                id = "notif-owner-cancel-${cancelledReservation.id}",
+                recipientId = cancelledReservation.entrantId,
+                senderId = currentUserId,
+                campsiteId = cancelledReservation.campsiteId,
+                title = "Reservation Cancelled by Owner",
+                message = "The campsite owner cancelled your booking at $siteName ($dateSummary). Confirmation ID: ${cancelledReservation.id}.$reasonSuffix",
+                timestamp = formattedTime,
+                isLotteryWin = false,
+                isSeen = false
+            )
+            _notifications.update { list ->
+                listOf(entrantNotification) + list.filterNot { it.id == entrantNotification.id }
+            }
+            true
+        } else {
+            false
+        }
+
+        onResult(
+            Result.success(
+                CancellationOutcome(
+                    cancelledReservation = cancelledReservation,
+                    notificationDelivered = notificationDelivered,
+                    notificationError = if (notificationDelivered) null else "Entrant ID missing; notification not sent."
+                )
+            )
+        )
+    }
+
     /** Adds an owner's waitlist notification to the in-memory notification list. */
     override fun sendWaitlistNotification(
         lotteryId: String,
@@ -1233,6 +1356,7 @@ object MockAppRepository : AppRepository {
         lotteryId: String,
         checkInMillis: Long,
         checkOutMillis: Long,
+        agreedToRules: Boolean,
         onResult: (String?) -> Unit
     ) {
         val site = _campsites.value.find { it.id == campsiteId }
@@ -1244,7 +1368,13 @@ object MockAppRepository : AppRepository {
         }
         val dates = bookingNights(checkInMillis, checkOutMillis)
         val error = bookingValidationError(
-            site, lottery, entrantId, checkInMillis, checkOutMillis, _reservations.value
+            site,
+            lottery,
+            entrantId,
+            checkInMillis,
+            checkOutMillis,
+            _reservations.value,
+            agreedToRules = agreedToRules
         )
         if (error != null) {
             onResult(error)
@@ -1257,7 +1387,8 @@ object MockAppRepository : AppRepository {
             entrantId = entrantId,
             ownerId = site.ownerId,
             bookedDates = dates,
-            status = ReservationStatus.ACTIVE
+            status = ReservationStatus.ACTIVE,
+            agreedToRules = agreedToRules
         )
         _reservations.update { it + booking }
         onResult(null)
@@ -1453,7 +1584,22 @@ object MockAppRepository : AppRepository {
         notificationId: String,
         startDate: String,
         endDate: String
+    ): Boolean = createReservation(
+        campsiteId = campsiteId,
+        notificationId = notificationId,
+        startDate = startDate,
+        endDate = endDate,
+        agreedToRules = true
+    )
+
+    override suspend fun createReservation(
+        campsiteId: String,
+        notificationId: String,
+        startDate: String,
+        endDate: String,
+        agreedToRules: Boolean
     ): Boolean {
+        if (!agreedToRules) return false
         // Remove the winning notification once booked
         _notifications.update { list -> list.filterNot { it.id == notificationId } }
         return true

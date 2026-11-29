@@ -108,4 +108,19 @@ class BookingValidationTest {
                 date("2027-05-09"), emptyList())
         )
     }
+
+    @Test fun rejectsBookingWhenRulesNotAgreed() {
+        assertEquals(
+            "You must agree to the campsite rules and policy before confirming your booking.",
+            bookingValidationError(
+                campsite = campsite,
+                lottery = lottery,
+                entrantId = "winner",
+                checkInMillis = date("2027-05-07"),
+                checkOutMillis = date("2027-05-09"),
+                reservations = emptyList(),
+                agreedToRules = false
+            )
+        )
+    }
 }

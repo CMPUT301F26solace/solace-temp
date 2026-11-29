@@ -334,4 +334,190 @@ class LotteryToBookingWorkflowTest {
         assertNull(error3)
         assertTrue(entrant2 in repo.lotteries.value.single { it.id == lottery.id }.waitingListEntrantIds)
     }
+
+    @Test
+    fun bookingRequiresRulesAgreementAndPersistsAgreedToRules() = kotlinx.coroutines.runBlocking {
+        val repo = MockAppRepository
+        val originalProfile = repo.currentProfile.value
+        val ownerId = originalProfile.deviceId
+        val suffix = UUID.randomUUID().toString().take(8)
+        val entrantId = "rules-entrant-$suffix"
+        val day = 86_400_000L
+        val now = System.currentTimeMillis()
+        val checkIn = (now / day) * day + 25 * day
+        val checkOut = checkIn + 2 * day
+        var campsiteId: String? = null
+
+        try {
+            val campsite = repo.createCampsite(
+                Campsite(
+                    ownerId = ownerId,
+                    name = "Rules Test Camp",
+                    bookingStartDateMillis = checkIn,
+                    bookingEndDateMillis = checkOut + 2 * day
+                )
+            )
+            campsiteId = campsite.id
+            val lottery = repo.createLottery(
+                Lottery(
+                    ownerId = ownerId,
+                    campsiteIds = listOf(campsite.id),
+                    registrationStartMillis = now - 2 * day,
+                    registrationEndMillis = now - day,
+                    bookingStartMillis = now - day,
+                    bookingEndMillis = now + day,
+                    maxWinners = 1,
+                    waitingListEntrantIds = listOf(entrantId),
+                    invitedWinnerIds = listOf(entrantId),
+                    isDrawn = true
+                )
+            )
+
+            repo.updateProfile(originalProfile.copy(deviceId = entrantId, role = UserRole.ENTRANT))
+            var errorWhenNotAgreed: String? = "Callback not called"
+            repo.confirmBooking(
+                campsiteId = campsite.id,
+                lotteryId = lottery.id,
+                checkInMillis = checkIn,
+                checkOutMillis = checkOut,
+                agreedToRules = false
+            ) { errorWhenNotAgreed = it }
+            assertEquals(
+                "You must agree to the campsite rules and policy before confirming your booking.",
+                errorWhenNotAgreed
+            )
+            assertTrue(repo.reservations.value.none { it.campsiteId == campsite.id })
+
+            // Direct createReservation must also reject when agreedToRules is false
+            assertFalse(
+                repo.createReservation(
+                    campsiteId = campsite.id,
+                    notificationId = "notif-1",
+                    startDate = "2027-07-01",
+                    endDate = "2027-07-03",
+                    agreedToRules = false
+                )
+            )
+
+            var errorWhenAgreed: String? = "Callback not called"
+            repo.confirmBooking(
+                campsiteId = campsite.id,
+                lotteryId = lottery.id,
+                checkInMillis = checkIn,
+                checkOutMillis = checkOut,
+                agreedToRules = true
+            ) { errorWhenAgreed = it }
+            assertNull(errorWhenAgreed)
+
+            val saved = repo.reservations.value.single {
+                it.campsiteId == campsite.id && it.entrantId == entrantId
+            }
+            assertTrue(saved.agreedToRules)
+        } finally {
+            repo.updateProfile(originalProfile)
+            campsiteId?.let { repo.removeCampsiteAsAdmin(it) }
+        }
+    }
+
+    @Test
+    fun ownerCancellationFreesSlotsNotifiesEntrantAndRejectsInvalidStates() {
+        val repo = MockAppRepository
+        val originalProfile = repo.currentProfile.value
+        val ownerId = originalProfile.deviceId
+        val suffix = UUID.randomUUID().toString().take(8)
+        val firstEntrantId = "cancel-entrant-1-$suffix"
+        val secondEntrantId = "cancel-entrant-2-$suffix"
+        val day = 86_400_000L
+        val now = System.currentTimeMillis()
+        val checkIn = (now / day) * day + 20 * day
+        val checkOut = checkIn + 2 * day
+        var campsiteId: String? = null
+
+        try {
+            val campsite = repo.createCampsite(
+                Campsite(
+                    ownerId = ownerId,
+                    name = "Owner Cancel Camp",
+                    bookingStartDateMillis = checkIn,
+                    bookingEndDateMillis = checkOut + 2 * day
+                )
+            )
+            campsiteId = campsite.id
+            val lottery = repo.createLottery(
+                Lottery(
+                    ownerId = ownerId,
+                    campsiteIds = listOf(campsite.id),
+                    registrationStartMillis = now - 2 * day,
+                    registrationEndMillis = now - day,
+                    bookingStartMillis = now - day,
+                    bookingEndMillis = now + day,
+                    maxWinners = 2,
+                    waitingListEntrantIds = listOf(firstEntrantId, secondEntrantId),
+                    invitedWinnerIds = listOf(firstEntrantId, secondEntrantId),
+                    isDrawn = true
+                )
+            )
+
+            // First entrant confirms booking
+            repo.updateProfile(originalProfile.copy(deviceId = firstEntrantId, role = UserRole.ENTRANT))
+            var bookingError: String? = "Not set"
+            repo.confirmBooking(campsite.id, lottery.id, checkIn, checkOut) { bookingError = it }
+            assertNull(bookingError)
+
+            val reservation = repo.reservations.value.single {
+                it.campsiteId == campsite.id && it.entrantId == firstEntrantId
+            }
+
+            // Non-owner cannot cancel as owner
+            repo.updateProfile(originalProfile.copy(deviceId = secondEntrantId, role = UserRole.ENTRANT, isAdmin = false))
+            var nonOwnerResult: Result<com.example.solace_temp.models.CancellationOutcome>? = null
+            repo.cancelReservationAsOwner(reservation.id, "Unauthorized") { nonOwnerResult = it }
+            val nonOwnerOutcome = requireNotNull(nonOwnerResult)
+            assertTrue(nonOwnerOutcome.isFailure)
+            assertTrue(nonOwnerOutcome.exceptionOrNull() is SecurityException)
+
+            // Owner cancels the reservation with a reason
+            repo.updateProfile(originalProfile.copy(role = UserRole.CAMPSITE_OWNER))
+            var ownerResult: Result<com.example.solace_temp.models.CancellationOutcome>? = null
+            repo.cancelReservationAsOwner(reservation.id, "Storm damage cleanup") { ownerResult = it }
+            val ownerOutcome = requireNotNull(ownerResult)
+            assertTrue(ownerOutcome.isSuccess)
+
+            val outcome = ownerOutcome.getOrThrow()
+            assertEquals(ReservationStatus.CANCELLED, outcome.cancelledReservation.status)
+            assertTrue((outcome.cancelledReservation.cancelledAtMillis ?: 0L) > 0L)
+            assertTrue(outcome.notificationDelivered)
+
+            // Entrant received a notification explaining owner cancellation with details & reason
+            val entrantNotif = repo.notifications.value.firstOrNull {
+                it.recipientId == firstEntrantId && it.campsiteId == campsite.id
+            }
+            assertTrue(entrantNotif != null)
+            assertEquals(ownerId, entrantNotif!!.senderId)
+            assertTrue(entrantNotif.message.contains("Owner Cancel Camp"))
+            assertTrue(entrantNotif.message.contains(reservation.id))
+            assertTrue(entrantNotif.message.contains("Storm damage cleanup"))
+            for (night in reservation.bookedDates) {
+                assertTrue(entrantNotif.message.contains(night))
+            }
+
+            // Re-cancelling an already cancelled reservation is rejected
+            var doubleCancelResult: Result<com.example.solace_temp.models.CancellationOutcome>? = null
+            repo.cancelReservationAsOwner(reservation.id) { doubleCancelResult = it }
+            assertTrue(doubleCancelResult!!.isFailure)
+
+            // Slots are now free: calendar shows AVAILABLE and second entrant can book those same dates
+            val bookingsByDay = campsiteBookingsByDay(campsite.id, repo.reservations.value)
+            for (night in reservation.bookedDates) {
+                assertEquals(CalendarDayStatus.AVAILABLE, calendarDayStatus(campsite, night, bookingsByDay))
+            }
+            repo.updateProfile(originalProfile.copy(deviceId = secondEntrantId, role = UserRole.ENTRANT))
+            var rebookError: String? = "Not set"
+            repo.confirmBooking(campsite.id, lottery.id, checkIn, checkOut) { rebookError = it }
+            assertNull(rebookError)
+        } finally {
+            repo.updateProfile(originalProfile)
+            campsiteId?.let { repo.removeCampsiteAsAdmin(it) }
+        }
+    }
 }

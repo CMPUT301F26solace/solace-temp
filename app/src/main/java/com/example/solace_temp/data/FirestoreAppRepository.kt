@@ -884,8 +884,13 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         lotteryId: String,
         checkInMillis: Long,
         checkOutMillis: Long,
+        agreedToRules: Boolean,
         onResult: (String?) -> Unit
     ) {
+        if (!agreedToRules) {
+            onResult("You must agree to the campsite rules and policy before confirming your booking.")
+            return
+        }
         val nights = bookingNights(checkInMillis, checkOutMillis)
         if (nights.isEmpty()) {
             onResult("Choose a valid check-in and check-out date (up to 60 nights).")
@@ -911,7 +916,13 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             val occupiedSlots = slotRefs.map { tx.get(it) }
 
             val error = bookingValidationError(
-                site, lottery, deviceId, checkInMillis, checkOutMillis, _reservations.value
+                site,
+                lottery,
+                deviceId,
+                checkInMillis,
+                checkOutMillis,
+                _reservations.value,
+                agreedToRules = agreedToRules
             )
             if (error != null) throw IllegalStateException(error)
             if (existing.exists()) {
@@ -928,7 +939,8 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 entrantId = deviceId,
                 ownerId = site.ownerId,
                 bookedDates = nights,
-                status = ReservationStatus.ACTIVE
+                status = ReservationStatus.ACTIVE,
+                agreedToRules = agreedToRules
             )
             tx.set(reservationRef, reservation)
             slotRefs.forEachIndexed { index, slotRef ->
@@ -1092,7 +1104,22 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         notificationId: String,
         startDate: String,
         endDate: String
+    ): Boolean = createReservation(
+        campsiteId = campsiteId,
+        notificationId = notificationId,
+        startDate = startDate,
+        endDate = endDate,
+        agreedToRules = true
+    )
+
+    override suspend fun createReservation(
+        campsiteId: String,
+        notificationId: String,
+        startDate: String,
+        endDate: String,
+        agreedToRules: Boolean
     ): Boolean {
+        if (!agreedToRules) return false
         if (deviceId.isBlank()) return false
         val bookedDates = expandIsoDateRange(startDate, endDate)
         if (bookedDates.isEmpty()) return false
@@ -1121,7 +1148,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                     ownerId = campsite?.ownerId.orEmpty(),
                     bookedDates = bookedDates,
                     status = ReservationStatus.ACTIVE,
-                    agreedToRules = true
+                    agreedToRules = agreedToRules
                 )
 
                 tx.set(reservationRef, reservation)
@@ -1285,6 +1312,148 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             }
             .addOnFailureListener { error ->
                 Log.e("FirestoreRepo", "Failed to cancel reservation ${target.id}", error)
+                onResult(
+                    Result.failure(
+                        Exception("Could not cancel reservation: ${error.localizedMessage ?: "Please try again."}", error)
+                    )
+                )
+            }
+    }
+
+    /**
+     * Cancels an upcoming active reservation as the campsite owner (or authorized admin),
+     * freeing its booked `reservationSlots` documents atomically and notifying the entrant.
+     */
+    override fun cancelReservationAsOwner(
+        reservationId: String,
+        reason: String,
+        onResult: (Result<CancellationOutcome>) -> Unit
+    ) {
+        if (deviceId.isBlank()) {
+            onResult(Result.failure(IllegalStateException("Device profile unavailable. Please reopen the app.")))
+            return
+        }
+
+        val target = _reservations.value.find { it.id == reservationId }
+        if (target == null || target.id.isBlank()) {
+            onResult(Result.failure(NoSuchElementException("Reservation could not be found.")))
+            return
+        }
+
+        val profile = _currentProfile.value
+        val currentOwnerId = profile.deviceId.ifBlank { deviceId }
+        val campsite = _campsites.value.find { it.id == target.campsiteId }
+        val isOwner = target.ownerId == currentOwnerId || (campsite != null && campsite.ownerId == currentOwnerId)
+        val isAuthorizedAdmin = profile.isAdmin && profile.role == UserRole.ADMIN
+
+        when {
+            !isOwner && !isAuthorizedAdmin -> {
+                onResult(Result.failure(SecurityException("Only the campsite owner can cancel this reservation.")))
+                return
+            }
+            target.status != ReservationStatus.ACTIVE -> {
+                onResult(Result.failure(IllegalStateException("This reservation is already ${target.status.name.lowercase()}.")))
+                return
+            }
+            !target.isUpcomingAndCancellable() -> {
+                onResult(Result.failure(IllegalStateException("Only upcoming active reservations can be cancelled.")))
+                return
+            }
+        }
+
+        val cancelledAt = System.currentTimeMillis()
+        val cancelledReservation = target.copy(
+            status = ReservationStatus.CANCELLED,
+            cancelledAtMillis = cancelledAt
+        )
+
+        val batch = db.batch()
+        val reservationRef = db.collection("reservations").document(target.id)
+        batch.update(
+            reservationRef,
+            mapOf(
+                "status" to ReservationStatus.CANCELLED.name,
+                "cancelledAtMillis" to cancelledAt
+            )
+        )
+        target.bookedDates.filter { it.isNotBlank() }.forEach { day ->
+            val slotRef = db.collection("reservationSlots").document("${target.campsiteId}_$day")
+            batch.delete(slotRef)
+        }
+
+        batch.commit()
+            .addOnSuccessListener {
+                _reservations.update { list ->
+                    list.map { if (it.id == target.id) cancelledReservation else it }
+                }
+
+                val dateSummary = when {
+                    cancelledReservation.bookedDates.isEmpty() -> "Dates not specified"
+                    cancelledReservation.bookedDates.size == 1 -> cancelledReservation.bookedDates.first()
+                    else -> "${cancelledReservation.bookedDates.first()} to ${cancelledReservation.bookedDates.last()}"
+                }
+                val formattedTime = SimpleDateFormat("MMM dd, yyyy · h:mm a", Locale.getDefault())
+                    .format(Date(cancelledAt))
+                val siteName = cancelledReservation.campsiteName.ifBlank {
+                    campsite?.name?.ifBlank { null } ?: "Campsite Reservation"
+                }
+                val trimmedReason = reason.trim()
+                val reasonSuffix = if (trimmedReason.isNotEmpty()) " Reason: $trimmedReason" else ""
+                val notifId = "notif-owner-cancel-${cancelledReservation.id}"
+
+                if (cancelledReservation.entrantId.isBlank()) {
+                    onResult(
+                        Result.success(
+                            CancellationOutcome(
+                                cancelledReservation = cancelledReservation,
+                                notificationDelivered = false,
+                                notificationError = "Reservation cancelled, but the entrant ID was missing so no notification was sent."
+                            )
+                        )
+                    )
+                    return@addOnSuccessListener
+                }
+
+                val entrantNotification = AppNotification(
+                    id = notifId,
+                    recipientId = cancelledReservation.entrantId,
+                    senderId = currentOwnerId,
+                    campsiteId = cancelledReservation.campsiteId,
+                    title = "Reservation Cancelled by Owner",
+                    message = "The campsite owner cancelled your booking at $siteName ($dateSummary). Confirmation ID: ${cancelledReservation.id}.$reasonSuffix",
+                    timestamp = formattedTime,
+                    isLotteryWin = false,
+                    isSeen = false
+                )
+
+                db.collection("notifications")
+                    .document(notifId)
+                    .set(entrantNotification)
+                    .addOnSuccessListener {
+                        onResult(
+                            Result.success(
+                                CancellationOutcome(
+                                    cancelledReservation = cancelledReservation,
+                                    notificationDelivered = true
+                                )
+                            )
+                        )
+                    }
+                    .addOnFailureListener { notifError ->
+                        Log.e("FirestoreRepo", "Owner cancellation notification failed for ${target.id}", notifError)
+                        onResult(
+                            Result.success(
+                                CancellationOutcome(
+                                    cancelledReservation = cancelledReservation,
+                                    notificationDelivered = false,
+                                    notificationError = "Reservation cancelled, but notifying the entrant failed (${notifError.localizedMessage ?: "network error"})."
+                                )
+                            )
+                        )
+                    }
+            }
+            .addOnFailureListener { error ->
+                Log.e("FirestoreRepo", "Failed to cancel reservation as owner ${target.id}", error)
                 onResult(
                     Result.failure(
                         Exception("Could not cancel reservation: ${error.localizedMessage ?: "Please try again."}", error)

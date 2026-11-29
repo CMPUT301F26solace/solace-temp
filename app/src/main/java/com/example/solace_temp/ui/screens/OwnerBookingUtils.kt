@@ -30,22 +30,124 @@ internal fun isIsoDate(value: String): Boolean {
 internal fun todayIsoDate(): String =
     SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
+enum class OwnerReservationFilter {
+    ALL,
+    CURRENT,
+    PAST,
+    CANCELLED
+}
+
+enum class OwnerReservationDisplayStatus(val label: String) {
+    CURRENT("Current"),
+    PAST("Past"),
+    CANCELLED("Cancelled")
+}
+
+internal fun ownerReservationDisplayStatus(
+    reservation: Reservation,
+    today: String = todayIsoDate()
+): OwnerReservationDisplayStatus = when {
+    reservation.status == ReservationStatus.CANCELLED -> OwnerReservationDisplayStatus.CANCELLED
+    reservation.status == ReservationStatus.PAST -> OwnerReservationDisplayStatus.PAST
+    reservation.status == ReservationStatus.ACTIVE &&
+        reservation.bookedDates.any { isIsoDate(it) && it >= today } -> OwnerReservationDisplayStatus.CURRENT
+    else -> OwnerReservationDisplayStatus.PAST
+}
+
+data class PartitionedOwnerReservations(
+    val current: List<Reservation>,
+    val past: List<Reservation>,
+    val cancelled: List<Reservation>
+) {
+    val all: List<Reservation>
+        get() = current + past + cancelled
+
+    fun forFilter(filter: OwnerReservationFilter): List<Reservation> = when (filter) {
+        OwnerReservationFilter.ALL -> all
+        OwnerReservationFilter.CURRENT -> current
+        OwnerReservationFilter.PAST -> past
+        OwnerReservationFilter.CANCELLED -> cancelled
+    }
+}
+
+/**
+ * Partitions an owner's reservations across owned [campsites] (optionally narrowed to [campsiteId])
+ * into current/upcoming, past, and cancelled buckets with deterministic ordering.
+ */
+fun partitionOwnerReservations(
+    ownerId: String,
+    campsites: List<Campsite>,
+    reservations: List<Reservation>,
+    campsiteId: String? = null,
+    today: String = todayIsoDate()
+): PartitionedOwnerReservations {
+    val ownedIds = campsites.filter { it.ownerId == ownerId }.map { it.id }.toSet()
+    val scopedReservations = reservations.filter { booking ->
+        booking.campsiteId in ownedIds && (campsiteId == null || booking.campsiteId == campsiteId)
+    }
+
+    val current = scopedReservations
+        .filter { booking ->
+            booking.status == ReservationStatus.ACTIVE &&
+                booking.bookedDates.any { isIsoDate(it) && it >= today }
+        }
+        .sortedBy { booking ->
+            booking.bookedDates.filter(::isIsoDate).minOrNull() ?: "9999-12-31"
+        }
+
+    val past = scopedReservations
+        .filter { booking ->
+            val validDates = booking.bookedDates.filter(::isIsoDate)
+            booking.status == ReservationStatus.PAST ||
+                (booking.status == ReservationStatus.ACTIVE &&
+                    validDates.isNotEmpty() &&
+                    validDates.all { it < today })
+        }
+        .sortedByDescending { booking ->
+            booking.bookedDates.filter(::isIsoDate).maxOrNull() ?: ""
+        }
+
+    val cancelled = scopedReservations
+        .filter { it.status == ReservationStatus.CANCELLED }
+        .sortedByDescending { it.cancelledAtMillis ?: 0L }
+
+    return PartitionedOwnerReservations(
+        current = current,
+        past = past,
+        cancelled = cancelled
+    )
+}
+
+/** Filters and orders an owner's reservations according to [filter] and optional [campsiteId]. */
+fun filterOwnerReservations(
+    ownerId: String,
+    campsites: List<Campsite>,
+    reservations: List<Reservation>,
+    filter: OwnerReservationFilter = OwnerReservationFilter.ALL,
+    campsiteId: String? = null,
+    today: String = todayIsoDate()
+): List<Reservation> = partitionOwnerReservations(
+    ownerId = ownerId,
+    campsites = campsites,
+    reservations = reservations,
+    campsiteId = campsiteId,
+    today = today
+).forFilter(filter)
+
 /** Only current or future confirmed bookings belonging to this owner. */
 internal fun activeOwnerReservations(
     ownerId: String,
     campsites: List<Campsite>,
     reservations: List<Reservation>,
     today: String = todayIsoDate()
-): List<Reservation> {
-    val ownedIds = campsites.filter { it.ownerId == ownerId }.map { it.id }.toSet()
-    return reservations.filter { booking ->
-        booking.campsiteId in ownedIds &&
-            booking.status == ReservationStatus.ACTIVE &&
-            booking.bookedDates.any { isIsoDate(it) && it >= today }
-    }.sortedBy { booking ->
-        booking.bookedDates.filter(::isIsoDate).minOrNull() ?: "9999-12-31"
-    }
-}
+): List<Reservation> = filterOwnerReservations(
+    ownerId = ownerId,
+    campsites = campsites,
+    reservations = reservations,
+    filter = OwnerReservationFilter.CURRENT,
+    campsiteId = null,
+    today = today
+)
 
 /** The dates shown as booked are exactly the days recorded in a confirmed reservation. */
 internal fun campsiteBookingsByDay(

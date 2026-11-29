@@ -50,6 +50,7 @@ internal fun bookingNights(checkInMillis: Long, checkOutMillis: Long): List<Stri
  * @param checkOutMillis The check-out timestamp in milliseconds (UTC midnight).
  * @param reservations Current list of existing [Reservation]s to check for night collisions.
  * @param nowMillis The current timestamp in milliseconds, used to prevent check-ins in the past.
+ * @param agreedToRules Whether the entrant has confirmed agreement to the campsite rules and policy.
  * @return An error message describing why the booking is invalid, or `null` if valid.
  */
 internal fun bookingValidationError(
@@ -59,10 +60,13 @@ internal fun bookingValidationError(
     checkInMillis: Long,
     checkOutMillis: Long,
     reservations: List<Reservation>,
-    nowMillis: Long = System.currentTimeMillis()
+    nowMillis: Long = System.currentTimeMillis(),
+    agreedToRules: Boolean = true
 ): String? {
     val nights = bookingNights(checkInMillis, checkOutMillis)
     return when {
+        !agreedToRules ->
+            "You must agree to the campsite rules and policy before confirming your booking."
         nights.isEmpty() -> "Choose a valid check-in and check-out date (up to 60 nights)."
         campsite.id !in lottery.campsiteIds || campsite.ownerId != lottery.ownerId ->
             "This campsite is not part of the selected lottery."
