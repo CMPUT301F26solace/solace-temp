@@ -119,7 +119,10 @@ class CampsiteDetailsScreenTest {
         composeTestRule.onNodeWithText("Lottery")
             .performScrollTo()
             .assertIsDisplayed()
-        composeTestRule.onNodeWithText("Entrants")
+        composeTestRule.onNodeWithText("Reservations")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("View Reservations")
             .performScrollTo()
             .assertIsDisplayed()
 
@@ -279,5 +282,37 @@ class CampsiteDetailsScreenTest {
         assertEquals(85.0, updated.pricePerNight, 0.01)
         assertEquals(8, updated.maxOccupancy)
         assertEquals("No campfires after 10 PM.", updated.rulesAndPolicy)
+    }
+
+    @Test
+    fun ownerClicksReservationsButton_invokesCallbackEvenWithoutLottery() {
+        val fakeRepo = FakeAppRepository()
+        fakeRepo._currentProfile.value = Profile(
+            deviceId = "owner-123",
+            role = UserRole.CAMPSITE_OWNER,
+            isAdmin = false
+        )
+        val campsite = Campsite(
+            id = "camp-res-1",
+            ownerId = "owner-123",
+            name = "Pine Needle Site"
+        )
+        fakeRepo._campsites.value = listOf(campsite)
+
+        var openedCampsiteId: String? = null
+        composeTestRule.setContent {
+            CampsiteDetailsScreen(
+                campsiteId = "camp-res-1",
+                repository = fakeRepo,
+                onBack = {},
+                onOpenReservations = { openedCampsiteId = it }
+            )
+        }
+
+        composeTestRule.onNodeWithContentDescription("View Reservations")
+            .performScrollTo()
+            .performClick()
+
+        assertEquals("camp-res-1", openedCampsiteId)
     }
 }

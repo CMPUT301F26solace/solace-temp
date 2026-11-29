@@ -30,12 +30,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
 
 /**
  * Implementation of [AppRepository] using Firebase Firestore as the backend.
@@ -736,47 +738,23 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     }
 
     /** Adds the given entrant to the waiting list of a specific lottery in Firestore. */
+    @Deprecated(
+        message = "Use joinWaitingListWithResult instead.",
+        replaceWith = ReplaceWith("joinWaitingListWithResult(lotteryId, entrantId) { onResult.onResult(it.exceptionOrNull()?.message) }")
+    )
     override fun joinWaitingList(lotteryId: String, entrantId: String, onResult: WaitingListErrorCallback) {
-        val document = db.collection("lotteries").document(lotteryId)
-        // Transaction makes checking capacity and joining a single atomic operation.
-        db.runTransaction { tx ->
-            val lottery = tx.get(document).toObject(Lottery::class.java)
-                ?: throw IllegalStateException("Lottery not found.")
-            if (entrantId !in lottery.waitingListEntrantIds) {
-                if (!canJoinLottery(lottery)) {
-                    throw IllegalStateException("Lottery is not accepting entrants.")
-                }
-                val cap = lottery.waitlistCapacity
-                if (cap != null && lottery.waitingListEntrantIds.size >= cap) {
-                    throw IllegalStateException("Waitlist is full.")
-                }
-                tx.update(
-                    document,
-                    mapOf(
-                        "waitingListEntrantIds" to (lottery.waitingListEntrantIds + entrantId),
-                        "waitlistJoinedAtMillis" to (lottery.waitlistJoinedAtMillis +
-                            (entrantId to System.currentTimeMillis()))
-                    )
-                )
-            }
-            true
-        }.addOnSuccessListener {
-            onResult.onResult(null)
-        }.addOnFailureListener { e ->
-            Log.e("FirestoreRepo", "Joining waitlist failed", e)
-            onResult.onResult(e.localizedMessage ?: "Unable to join the waitlist.")
+        joinWaitingListWithResult(lotteryId, entrantId) { result ->
+            onResult.onResult(result.exceptionOrNull()?.let(WaitingListRules::failureMessage))
         }
     }
 
     /** Removes the given entrant from the waiting list of a specific lottery in Firestore. */
+    @Deprecated(
+        message = "Use leaveWaitingList with onResult callback instead.",
+        replaceWith = ReplaceWith("leaveWaitingList(lotteryId, entrantId) {}")
+    )
     override fun leaveWaitingList(lotteryId: String, entrantId: String) {
-        db.collection("lotteries").document(lotteryId)
-            .update(
-                mapOf(
-                    "waitingListEntrantIds" to FieldValue.arrayRemove(entrantId),
-                    "waitlistJoinedAtMillis.$entrantId" to FieldValue.delete()
-                )
-            )
+        leaveWaitingList(lotteryId, entrantId) {}
     }
     /** Atomically checks dates, duplicates and capacity before joining (US 01.02.01). */
     override fun joinWaitingListWithResult(
@@ -884,8 +862,13 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         lotteryId: String,
         checkInMillis: Long,
         checkOutMillis: Long,
+        agreedToRules: Boolean,
         onResult: (String?) -> Unit
     ) {
+        if (!agreedToRules) {
+            onResult("You must agree to the campsite rules and policy before confirming your booking.")
+            return
+        }
         val nights = bookingNights(checkInMillis, checkOutMillis)
         if (nights.isEmpty()) {
             onResult("Choose a valid check-in and check-out date (up to 60 nights).")
@@ -911,7 +894,13 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             val occupiedSlots = slotRefs.map { tx.get(it) }
 
             val error = bookingValidationError(
-                site, lottery, deviceId, checkInMillis, checkOutMillis, _reservations.value
+                site,
+                lottery,
+                deviceId,
+                checkInMillis,
+                checkOutMillis,
+                _reservations.value,
+                agreedToRules = agreedToRules
             )
             if (error != null) throw IllegalStateException(error)
             if (existing.exists()) {
@@ -928,7 +917,8 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 entrantId = deviceId,
                 ownerId = site.ownerId,
                 bookedDates = nights,
-                status = ReservationStatus.ACTIVE
+                status = ReservationStatus.ACTIVE,
+                agreedToRules = agreedToRules
             )
             tx.set(reservationRef, reservation)
             slotRefs.forEachIndexed { index, slotRef ->
@@ -1087,67 +1077,81 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         }
     }
 
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, true, onResult)")
+    )
+    @Suppress("DEPRECATION")
     override suspend fun createReservation(
         campsiteId: String,
         notificationId: String,
         startDate: String,
         endDate: String
+    ): Boolean = createReservation(
+        campsiteId = campsiteId,
+        notificationId = notificationId,
+        startDate = startDate,
+        endDate = endDate,
+        agreedToRules = true
+    )
+
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, agreedToRules, onResult)")
+    )
+    override suspend fun createReservation(
+        campsiteId: String,
+        notificationId: String,
+        startDate: String,
+        endDate: String,
+        agreedToRules: Boolean
     ): Boolean {
+        if (!agreedToRules) return false
         if (deviceId.isBlank()) return false
-        val bookedDates = expandIsoDateRange(startDate, endDate)
-        if (bookedDates.isEmpty()) return false
+        val checkInMillis = parseUtcIsoDateMillis(startDate) ?: return false
+        val checkOutMillis = parseUtcIsoDateMillis(endDate) ?: return false
 
-        return try {
-            val campsite = _campsites.value.find { it.id == campsiteId }
-            val reservationId = "res-${UUID.randomUUID().toString().take(8)}"
-            val reservationRef = db.collection("reservations").document(reservationId)
-            val notificationRef = db.collection("notifications").document(notificationId)
-            val slotRefs = bookedDates.map { day ->
-                db.collection("reservationSlots").document("${campsiteId}_$day")
+        val winningLotteryId = _lotteries.value.firstOrNull {
+            campsiteId in it.campsiteIds && deviceId in it.invitedWinnerIds
+        }?.id ?: runCatching {
+            db.collection("lotteries")
+                .whereArrayContains("campsiteIds", campsiteId)
+                .get()
+                .await()
+                .toObjects(Lottery::class.java)
+                .firstOrNull { deviceId in it.invitedWinnerIds }
+                ?.id
+        }.getOrNull() ?: return false
+
+        val error = suspendCancellableCoroutine { cont ->
+            confirmBooking(
+                campsiteId = campsiteId,
+                lotteryId = winningLotteryId,
+                checkInMillis = checkInMillis,
+                checkOutMillis = checkOutMillis,
+                agreedToRules = agreedToRules
+            ) { bookingError ->
+                if (cont.isActive) cont.resume(bookingError)
             }
-
-            // Atomically verify all requested dates are free, save the reservation, and claim each date slot
-            db.runTransaction { tx ->
-                val occupied = slotRefs.any { tx.get(it).exists() }
-                if (occupied) {
-                    throw IllegalStateException("One or more selected dates are already booked.")
-                }
-
-                val reservation = Reservation(
-                    id = reservationId,
-                    campsiteId = campsiteId,
-                    campsiteName = campsite?.name.orEmpty(),
-                    entrantId = deviceId,
-                    ownerId = campsite?.ownerId.orEmpty(),
-                    bookedDates = bookedDates,
-                    status = ReservationStatus.ACTIVE,
-                    agreedToRules = true
-                )
-
-                tx.set(reservationRef, reservation)
-                slotRefs.forEachIndexed { index, slotRef ->
-                    tx.set(
-                        slotRef,
-                        mapOf(
-                            "reservationId" to reservationId,
-                            "campsiteId" to campsiteId,
-                            "date" to bookedDates[index]
-                        )
-                    )
-                }
-                if (notificationId.isNotBlank()) {
-                    tx.delete(notificationRef)
-                }
-                true
-            }.await()
-            true
-        } catch (e: Exception) {
-            Log.e("FirestoreRepo", "Error creating reservation", e)
-            false
         }
+        if (error != null) return false
+
+        if (notificationId.isNotBlank()) {
+            runCatching {
+                db.collection("notifications").document(notificationId).delete().await()
+            }.onFailure { e ->
+                Log.w("FirestoreRepo", "Confirmed reservation, but failed to delete notification $notificationId", e)
+            }
+        }
+        return true
     }
 
     /** Expands an inclusive YYYY-MM-DD range into individual ISO date strings (up to 60 days). */
+    @Deprecated(
+        message = "Use bookingNights instead.",
+        replaceWith = ReplaceWith("bookingNights(checkInMillis, checkOutMillis)")
+    )
+    @Suppress("unused")
     private fun expandIsoDateRange(startDate: String, endDate: String): List<String> {
         val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
             isLenient = false
@@ -1285,6 +1289,148 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             }
             .addOnFailureListener { error ->
                 Log.e("FirestoreRepo", "Failed to cancel reservation ${target.id}", error)
+                onResult(
+                    Result.failure(
+                        Exception("Could not cancel reservation: ${error.localizedMessage ?: "Please try again."}", error)
+                    )
+                )
+            }
+    }
+
+    /**
+     * Cancels an upcoming active reservation as the campsite owner (or authorized admin),
+     * freeing its booked `reservationSlots` documents atomically and notifying the entrant.
+     */
+    override fun cancelReservationAsOwner(
+        reservationId: String,
+        reason: String,
+        onResult: (Result<CancellationOutcome>) -> Unit
+    ) {
+        if (deviceId.isBlank()) {
+            onResult(Result.failure(IllegalStateException("Device profile unavailable. Please reopen the app.")))
+            return
+        }
+
+        val target = _reservations.value.find { it.id == reservationId }
+        if (target == null || target.id.isBlank()) {
+            onResult(Result.failure(NoSuchElementException("Reservation could not be found.")))
+            return
+        }
+
+        val profile = _currentProfile.value
+        val currentOwnerId = profile.deviceId.ifBlank { deviceId }
+        val campsite = _campsites.value.find { it.id == target.campsiteId }
+        val isOwner = target.ownerId == currentOwnerId || (campsite != null && campsite.ownerId == currentOwnerId)
+        val isAuthorizedAdmin = profile.isAdmin && profile.role == UserRole.ADMIN
+
+        when {
+            !isOwner && !isAuthorizedAdmin -> {
+                onResult(Result.failure(SecurityException("Only the campsite owner can cancel this reservation.")))
+                return
+            }
+            target.status != ReservationStatus.ACTIVE -> {
+                onResult(Result.failure(IllegalStateException("This reservation is already ${target.status.name.lowercase()}.")))
+                return
+            }
+            !target.isUpcomingAndCancellable() -> {
+                onResult(Result.failure(IllegalStateException("Only upcoming active reservations can be cancelled.")))
+                return
+            }
+        }
+
+        val cancelledAt = System.currentTimeMillis()
+        val cancelledReservation = target.copy(
+            status = ReservationStatus.CANCELLED,
+            cancelledAtMillis = cancelledAt
+        )
+
+        val batch = db.batch()
+        val reservationRef = db.collection("reservations").document(target.id)
+        batch.update(
+            reservationRef,
+            mapOf(
+                "status" to ReservationStatus.CANCELLED.name,
+                "cancelledAtMillis" to cancelledAt
+            )
+        )
+        target.bookedDates.filter { it.isNotBlank() }.forEach { day ->
+            val slotRef = db.collection("reservationSlots").document("${target.campsiteId}_$day")
+            batch.delete(slotRef)
+        }
+
+        batch.commit()
+            .addOnSuccessListener {
+                _reservations.update { list ->
+                    list.map { if (it.id == target.id) cancelledReservation else it }
+                }
+
+                val dateSummary = when {
+                    cancelledReservation.bookedDates.isEmpty() -> "Dates not specified"
+                    cancelledReservation.bookedDates.size == 1 -> cancelledReservation.bookedDates.first()
+                    else -> "${cancelledReservation.bookedDates.first()} to ${cancelledReservation.bookedDates.last()}"
+                }
+                val formattedTime = SimpleDateFormat("MMM dd, yyyy · h:mm a", Locale.getDefault())
+                    .format(Date(cancelledAt))
+                val siteName = cancelledReservation.campsiteName.ifBlank {
+                    campsite?.name?.ifBlank { null } ?: "Campsite Reservation"
+                }
+                val trimmedReason = reason.trim()
+                val reasonSuffix = if (trimmedReason.isNotEmpty()) " Reason: $trimmedReason" else ""
+                val notifId = "notif-owner-cancel-${cancelledReservation.id}"
+
+                if (cancelledReservation.entrantId.isBlank()) {
+                    onResult(
+                        Result.success(
+                            CancellationOutcome(
+                                cancelledReservation = cancelledReservation,
+                                notificationDelivered = false,
+                                notificationError = "Reservation cancelled, but the entrant ID was missing so no notification was sent."
+                            )
+                        )
+                    )
+                    return@addOnSuccessListener
+                }
+
+                val entrantNotification = AppNotification(
+                    id = notifId,
+                    recipientId = cancelledReservation.entrantId,
+                    senderId = currentOwnerId,
+                    campsiteId = cancelledReservation.campsiteId,
+                    title = "Reservation Cancelled by Owner",
+                    message = "The campsite owner cancelled your booking at $siteName ($dateSummary). Confirmation ID: ${cancelledReservation.id}.$reasonSuffix",
+                    timestamp = formattedTime,
+                    isLotteryWin = false,
+                    isSeen = false
+                )
+
+                db.collection("notifications")
+                    .document(notifId)
+                    .set(entrantNotification)
+                    .addOnSuccessListener {
+                        onResult(
+                            Result.success(
+                                CancellationOutcome(
+                                    cancelledReservation = cancelledReservation,
+                                    notificationDelivered = true
+                                )
+                            )
+                        )
+                    }
+                    .addOnFailureListener { notifError ->
+                        Log.e("FirestoreRepo", "Owner cancellation notification failed for ${target.id}", notifError)
+                        onResult(
+                            Result.success(
+                                CancellationOutcome(
+                                    cancelledReservation = cancelledReservation,
+                                    notificationDelivered = false,
+                                    notificationError = "Reservation cancelled, but notifying the entrant failed (${notifError.localizedMessage ?: "network error"})."
+                                )
+                            )
+                        )
+                    }
+            }
+            .addOnFailureListener { error ->
+                Log.e("FirestoreRepo", "Failed to cancel reservation as owner ${target.id}", error)
                 onResult(
                     Result.failure(
                         Exception("Could not cancel reservation: ${error.localizedMessage ?: "Please try again."}", error)

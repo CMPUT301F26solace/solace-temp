@@ -13,6 +13,7 @@ import com.example.solace_temp.models.Campsite
 import com.example.solace_temp.models.Lottery
 import com.example.solace_temp.models.Reservation
 import com.example.solace_temp.models.ReservationStatus
+import java.text.ParsePosition
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -20,6 +21,19 @@ import java.util.TimeZone
 
 private const val DAY_MILLIS = 86_400_000L
 private const val MAX_BOOKING_NIGHTS = 60
+
+/** Parses a strict yyyy-MM-dd string as UTC midnight epoch milliseconds, or null if invalid. */
+internal fun parseUtcIsoDateMillis(value: String): Long? {
+    val trimmed = value.trim()
+    if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(trimmed)) return null
+    val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        isLenient = false
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    val position = ParsePosition(0)
+    val date = format.parse(trimmed, position) ?: return null
+    return if (position.index == trimmed.length) date.time else null
+}
 
 /** DateRangePicker uses UTC midnight; store each booked night as yyyy-MM-dd. */
 internal fun bookingNights(checkInMillis: Long, checkOutMillis: Long): List<String> {
@@ -50,6 +64,7 @@ internal fun bookingNights(checkInMillis: Long, checkOutMillis: Long): List<Stri
  * @param checkOutMillis The check-out timestamp in milliseconds (UTC midnight).
  * @param reservations Current list of existing [Reservation]s to check for night collisions.
  * @param nowMillis The current timestamp in milliseconds, used to prevent check-ins in the past.
+ * @param agreedToRules Whether the entrant has confirmed agreement to the campsite rules and policy.
  * @return An error message describing why the booking is invalid, or `null` if valid.
  */
 internal fun bookingValidationError(
@@ -59,10 +74,13 @@ internal fun bookingValidationError(
     checkInMillis: Long,
     checkOutMillis: Long,
     reservations: List<Reservation>,
-    nowMillis: Long = System.currentTimeMillis()
+    nowMillis: Long = System.currentTimeMillis(),
+    agreedToRules: Boolean = true
 ): String? {
     val nights = bookingNights(checkInMillis, checkOutMillis)
     return when {
+        !agreedToRules ->
+            "You must agree to the campsite rules and policy before confirming your booking."
         nights.isEmpty() -> "Choose a valid check-in and check-out date (up to 60 nights)."
         campsite.id !in lottery.campsiteIds || campsite.ownerId != lottery.ownerId ->
             "This campsite is not part of the selected lottery."

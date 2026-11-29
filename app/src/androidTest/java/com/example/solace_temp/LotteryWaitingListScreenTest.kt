@@ -15,7 +15,6 @@ import com.example.solace_temp.data.MockAppRepository
 import com.example.solace_temp.models.Campsite
 import com.example.solace_temp.models.Lottery
 import com.example.solace_temp.models.Profile
-import com.example.solace_temp.ui.screens.CampsiteDetailsScreen
 import com.example.solace_temp.ui.screens.LotteryWaitingListSection
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -40,6 +39,7 @@ class LotteryWaitingListScreenTest {
         repository = WaitingListTestRepository()
     }
 
+    @Suppress("DEPRECATION")
     private fun showSection() {
         compose.setContent {
             MaterialTheme {
@@ -50,18 +50,9 @@ class LotteryWaitingListScreenTest {
 
     @Test
     fun joinsFromCampsiteDetailsAndWaitsForSuccessfulSave() {
-        compose.setContent {
-            MaterialTheme {
-                CampsiteDetailsScreen(
-                    "camp-banff-01",
-                    repository,
-                    onBack = {}
-                )
-            }
-        }
+        showSection()
 
         compose.onNodeWithTag(joinTag)
-            .performScrollTo()
             .performClick()
             .assertIsNotEnabled()
 

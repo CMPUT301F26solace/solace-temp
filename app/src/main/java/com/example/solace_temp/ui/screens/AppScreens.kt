@@ -8,6 +8,7 @@
  */
 package com.example.solace_temp.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,11 +31,18 @@ import androidx.compose.ui.unit.dp
 sealed class AppScreen(val route: String) {
     object EntrantNotifications : AppScreen("entrant_notifications")
     object EntrantReservations : AppScreen("entrant_reservations")
+    @Deprecated(
+        message = "Use EntrantLotteryPlaceholderScreen and confirmBooking instead."
+    )
     object CampsiteReservation : AppScreen("campsite_reservation/{campsiteId}/{notificationId}") {
         fun createRoute(campsiteId: String, notificationId: String) = "campsite_reservation/$campsiteId/$notificationId"
     }
     object OwnerCalendar : AppScreen("owner_calendar")
-    object OwnerReservations : AppScreen("owner_reservations")
+    object OwnerReservations : AppScreen("owner_reservations?campsiteId={campsiteId}") {
+        fun createRoute(campsiteId: String? = null): String =
+            if (campsiteId.isNullOrBlank()) "owner_reservations"
+            else "owner_reservations?campsiteId=${Uri.encode(campsiteId)}"
+    }
     object OwnerSentNotifications : AppScreen("owner_sent_notifications")
 }
 

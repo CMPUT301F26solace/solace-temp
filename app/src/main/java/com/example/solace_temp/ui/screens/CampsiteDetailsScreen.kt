@@ -141,6 +141,7 @@ import kotlinx.coroutines.launch
  * @param repository The data repository for fetching campsite data.
  * @param onBack Callback invoked when the user navigates back.
  * @param onSelectLottery Optional callback invoked when the active lottery card is tapped.
+ * @param onOpenReservations Optional callback invoked when the owner taps Reservations, receiving the campsite ID.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -148,7 +149,8 @@ fun CampsiteDetailsScreen(
     campsiteId: String,
     repository: AppRepository,
     onBack: () -> Unit,
-    onSelectLottery: ((String) -> Unit)? = null
+    onSelectLottery: ((String) -> Unit)? = null,
+    onOpenReservations: ((String) -> Unit)? = null
 ) {
     val campsites by repository.campsites.collectAsState()
     val profile by repository.currentProfile.collectAsState()
@@ -1002,7 +1004,7 @@ fun CampsiteDetailsScreen(
 
                     val editInteraction = remember { MutableInteractionSource() }
                     val lotteryInteraction = remember { MutableInteractionSource() }
-                    val entrantsInteraction = remember { MutableInteractionSource() }
+                    val reservationsInteraction = remember { MutableInteractionSource() }
                     val revealInteraction = remember { MutableInteractionSource() }
                     val shareInteraction = remember { MutableInteractionSource() }
 
@@ -1105,25 +1107,21 @@ fun CampsiteDetailsScreen(
                                     verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceXS)
                                 ) {
                                     FilledIconButton(
-                                        onClick = {
-                                            if (activeLottery != null && onSelectLottery != null) {
-                                                onSelectLottery(activeLottery.id)
-                                            }
-                                        },
-                                        interactionSource = entrantsInteraction,
+                                        onClick = { onOpenReservations?.invoke(campsite.id) },
+                                        interactionSource = reservationsInteraction,
                                         colors = IconButtonDefaults.filledIconButtonColors(
                                             containerColor = SolaceRedSoft
                                         ),
-                                        modifier = Modifier.solaceTactileScale(entrantsInteraction, 0.92f)
+                                        modifier = Modifier.solaceTactileScale(reservationsInteraction, 0.92f)
                                     ) {
                                         Icon(
                                             Icons.AutoMirrored.Filled.List,
-                                            contentDescription = "View Entrants",
+                                            contentDescription = "View Reservations",
                                             tint = SolaceRed
                                         )
                                     }
                                     Text(
-                                        "Entrants",
+                                        "Reservations",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = Neutral700

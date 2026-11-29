@@ -184,6 +184,8 @@ fun SolaceCampsiteApp() {
                             currentRoute?.startsWith("owner_waitlist") == true ||
                             currentRoute == AppScreen.OwnerSentNotifications.route ->
                             navItems.find { it == BottomNavItem.OwnerLottery } ?: navItems.first()
+                        currentRoute?.startsWith("owner_reservations") == true ->
+                            navItems.find { it == BottomNavItem.OwnerCampsites } ?: navItems.first()
                         else -> navItems.first()
                     }
 
@@ -256,17 +258,22 @@ fun SolaceCampsiteApp() {
                 ) { backStackEntry ->
                     val campsiteId = backStackEntry.arguments?.getString("campsiteId") ?: ""
                     val notificationId = backStackEntry.arguments?.getString("notificationId") ?: ""
+                    val campsites by repository.campsites.collectAsState()
+                    val targetCampsite = campsites.find { it.id == campsiteId }
 
                     CampsiteReservationScreen(
                         campsiteId = campsiteId,
                         notificationId = notificationId,
+                        rulesAndPolicy = targetCampsite?.rulesAndPolicy.orEmpty(),
+                        repository = repository,
                         onReservationConfirmed = { startDate, endDate, onError ->
                             scope.launch {
                                 val success = repository.createReservation(
                                     campsiteId = campsiteId,
                                     notificationId = notificationId,
                                     startDate = startDate,
-                                    endDate = endDate
+                                    endDate = endDate,
+                                    agreedToRules = true
                                 )
                                 if (success) {
                                     navController.popBackStack()
@@ -295,7 +302,7 @@ fun SolaceCampsiteApp() {
                         onSelectCampsite = { id -> navController.navigate("campsite_details/$id") },
                         onCreateNew = { navController.navigate(BottomNavItem.OwnerCreate.route) },
                         onOpenCalendar = { navController.navigate(AppScreen.OwnerCalendar.route) },
-                        onOpenReservations = { navController.navigate(AppScreen.OwnerReservations.route) }
+                        onOpenReservations = { navController.navigate(AppScreen.OwnerReservations.createRoute()) }
                     )
                 }
                 composable(BottomNavItem.OwnerCreate.route) {
@@ -309,7 +316,7 @@ fun SolaceCampsiteApp() {
                         repository = repository,
                         onSelectLottery = { lotteryId -> navController.navigate("lottery_details/$lotteryId") },
                         onOpenCalendar = { navController.navigate(AppScreen.OwnerCalendar.route) },
-                        onOpenReservations = { navController.navigate(AppScreen.OwnerReservations.route) },
+                        onOpenReservations = { navController.navigate(AppScreen.OwnerReservations.createRoute()) },
                         onOpenSentNotifications = { navController.navigate(AppScreen.OwnerSentNotifications.route) }
                     )
                 }
@@ -337,10 +344,21 @@ fun SolaceCampsiteApp() {
                     )
                 }
 
-                composable(AppScreen.OwnerReservations.route) {
+                composable(
+                    route = AppScreen.OwnerReservations.route,
+                    arguments = listOf(
+                        navArgument("campsiteId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
+                ) { backStackEntry ->
+                    val campsiteId = backStackEntry.arguments?.getString("campsiteId")
                     OwnerReservationsScreen(
                         repository = repository,
-                        onBack = { navController.popBackStack() }
+                        onBack = { navController.popBackStack() },
+                        initialCampsiteId = campsiteId
                     )
                 }
                 composable(AppScreen.OwnerCalendar.route) {
@@ -406,6 +424,9 @@ fun SolaceCampsiteApp() {
                             } else {
                                 navController.navigate("lottery_details/$lotteryId")
                             }
+                        },
+                        onOpenReservations = { targetCampsiteId ->
+                            navController.navigate(AppScreen.OwnerReservations.createRoute(targetCampsiteId))
                         }
                     )
                 }

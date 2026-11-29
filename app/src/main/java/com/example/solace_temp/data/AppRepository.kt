@@ -22,10 +22,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.UUID
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
 
 /**
  * Interface defining the primary data access and domain operations for the application.
@@ -262,6 +264,26 @@ interface AppRepository {
     }
 
     /**
+     * Cancels an active campsite reservation on behalf of the campsite owner (or authorized admin),
+     * freeing its booked dates and notifying the entrant.
+     *
+     * @param reservationId The unique confirmation ID of the reservation to cancel.
+     * @param reason Optional explanation provided by the owner for the cancellation.
+     * @param onResult Callback receiving a [CancellationOutcome] on success, or an error if cancellation fails.
+     */
+    fun cancelReservationAsOwner(
+        reservationId: String,
+        reason: String = "",
+        onResult: (Result<CancellationOutcome>) -> Unit
+    ) {
+        onResult(
+            Result.failure(
+                UnsupportedOperationException("Owner reservation cancellation is not supported by this repository.")
+            )
+        )
+    }
+
+    /**
      * Sends an owner-written notification to the entrants on a lottery's waitlist and saves a
      * record of the broadcast. Entrants who opted out of notifications are skipped.
      *
@@ -316,6 +338,10 @@ interface AppRepository {
      * @param lotteryId The unique ID of the lottery.
      * @param entrantId The unique ID of the entrant joining the waitlist.
      */
+    @Deprecated(
+        message = "Use joinWaitingListWithResult instead.",
+        replaceWith = ReplaceWith("joinWaitingListWithResult(lotteryId, entrantId) { onResult.onResult(it.exceptionOrNull()?.message) }")
+    )
     fun joinWaitingList(lotteryId: String, entrantId: String, onResult: WaitingListErrorCallback = WaitingListErrorCallback { })
     
     /**
@@ -323,6 +349,10 @@ interface AppRepository {
      * @param lotteryId The unique ID of the lottery.
      * @param entrantId The unique ID of the entrant leaving the waitlist.
      */
+    @Deprecated(
+        message = "Use leaveWaitingList with onResult callback instead.",
+        replaceWith = ReplaceWith("leaveWaitingList(lotteryId, entrantId) {}")
+    )
     fun leaveWaitingList(lotteryId: String, entrantId: String)
 
     /** Confirms selected camping nights for an invited lottery winner. Null means success. */
@@ -331,6 +361,7 @@ interface AppRepository {
         lotteryId: String,
         checkInMillis: Long,
         checkOutMillis: Long,
+        agreedToRules: Boolean = true,
         onResult: (String?) -> Unit
     ) {
         onResult("Booking is not supported by this repository.")
@@ -344,6 +375,7 @@ interface AppRepository {
      * @param entrantId The existing entrant device ID.
      * @param onResult Receives success or the reason entry failed.
      */
+    @Suppress("DEPRECATION")
     fun joinWaitingListWithResult(
         lotteryId: String,
         entrantId: String,
@@ -376,6 +408,7 @@ interface AppRepository {
      * @param entrantId The existing entrant device ID.
      * @param onResult Receives success after removal completes, or a failure.
      */
+    @Suppress("DEPRECATION")
     fun leaveWaitingList(
         lotteryId: String,
         entrantId: String,
@@ -442,7 +475,7 @@ interface AppRepository {
         // Identify all lotteries referencing this campsite and separate out open registration windows
         val linkedLotteries = lotteries.value.filter { campsiteId in it.campsiteIds }
         val openLotteries = linkedLotteries
-            .filter { canJoinLottery(it) }
+            .filter { WaitingListRules.entryError(it) == null }
             .map { it.id }
 
         // Count unfulfilled waitlist entries across undrawn or active lotteries
@@ -501,12 +534,33 @@ interface AppRepository {
      */
     suspend fun declineLotteryInvitation(notificationId: String, campsiteId: String)
 
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, agreedToRules, onResult)")
+    )
     suspend fun createReservation(
         campsiteId: String,
         notificationId: String,
         startDate: String,
         endDate: String
     ): Boolean
+
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, agreedToRules, onResult)")
+    )
+    @Suppress("DEPRECATION")
+    suspend fun createReservation(
+        campsiteId: String,
+        notificationId: String,
+        startDate: String,
+        endDate: String,
+        agreedToRules: Boolean = true
+    ): Boolean = if (!agreedToRules) {
+        false
+    } else {
+        createReservation(campsiteId, notificationId, startDate, endDate)
+    }
 
     /**
      * Marks notifications as seen by the current entrant.
@@ -1052,33 +1106,57 @@ object MockAppRepository : AppRepository {
         }
     }
 
-    /** Simulates a user joining the waiting list for a mock lottery. */
-    override fun joinWaitingList(lotteryId: String, entrantId: String, onResult: WaitingListErrorCallback) {
+    /** Joins after checking [WaitingListRules] and reports the result. */
+    override fun joinWaitingListWithResult(
+        lotteryId: String,
+        entrantId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
         val lottery = _lotteries.value.find { it.id == lotteryId }
-        val error = when {
-            lottery == null -> "Lottery not found."
-            entrantId in lottery.waitingListEntrantIds -> null
-            !canJoinLottery(lottery) -> "Lottery is not accepting entrants."
-            lottery.waitlistCapacity != null &&
-                lottery.waitingListEntrantIds.size >= lottery.waitlistCapacity -> "Waitlist is full."
-            else -> null
+        val error = WaitingListRules.joinError(lottery, entrantId)
+        if (error != null) {
+            onResult(Result.failure(WaitingListException(error)))
+            return
         }
-        if (error == null && lottery != null && entrantId !in lottery.waitingListEntrantIds) {
-            _lotteries.update { list ->
-                list.map {
-                    if (it.id == lotteryId) it.copy(
-                        waitingListEntrantIds = it.waitingListEntrantIds + entrantId,
+        _lotteries.update { list ->
+            list.map {
+                if (it.id == lotteryId) {
+                    it.copy(
+                        waitingListEntrantIds = (it.waitingListEntrantIds + entrantId).distinct(),
                         waitlistJoinedAtMillis = it.waitlistJoinedAtMillis +
                             (entrantId to System.currentTimeMillis())
-                    ) else it
+                    )
+                } else {
+                    it
                 }
             }
         }
-        onResult.onResult(error)
+        onResult(Result.success(Unit))
     }
 
-    /** Simulates a user leaving the waiting list for a mock lottery. */
-    override fun leaveWaitingList(lotteryId: String, entrantId: String) {
+    /** Simulates a user joining the waiting list for a mock lottery. */
+    @Deprecated(
+        message = "Use joinWaitingListWithResult instead.",
+        replaceWith = ReplaceWith("joinWaitingListWithResult(lotteryId, entrantId) { onResult.onResult(it.exceptionOrNull()?.message) }")
+    )
+    override fun joinWaitingList(lotteryId: String, entrantId: String, onResult: WaitingListErrorCallback) {
+        joinWaitingListWithResult(lotteryId, entrantId) { result ->
+            onResult.onResult(result.exceptionOrNull()?.let(WaitingListRules::failureMessage))
+        }
+    }
+
+    /** Leaves the waiting list after checking [WaitingListRules] and reports the result. */
+    override fun leaveWaitingList(
+        lotteryId: String,
+        entrantId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val lottery = _lotteries.value.find { it.id == lotteryId }
+        val error = WaitingListRules.leaveError(lottery, entrantId)
+        if (error != null) {
+            onResult(Result.failure(WaitingListException(error)))
+            return
+        }
         _lotteries.update { list ->
             list.map {
                 if (it.id == lotteryId) {
@@ -1093,6 +1171,16 @@ object MockAppRepository : AppRepository {
                 }
             }
         }
+        onResult(Result.success(Unit))
+    }
+
+    /** Simulates a user leaving the waiting list for a mock lottery. */
+    @Deprecated(
+        message = "Use leaveWaitingList with onResult callback instead.",
+        replaceWith = ReplaceWith("leaveWaitingList(lotteryId, entrantId) {}")
+    )
+    override fun leaveWaitingList(lotteryId: String, entrantId: String) {
+        leaveWaitingList(lotteryId, entrantId) {}
     }
 
     /**
@@ -1174,6 +1262,96 @@ object MockAppRepository : AppRepository {
         )
     }
 
+    /**
+     * Simulates an owner (or authorized admin) cancelling an upcoming active reservation,
+     * freeing its booked dates and notifying the entrant.
+     */
+    override fun cancelReservationAsOwner(
+        reservationId: String,
+        reason: String,
+        onResult: (Result<CancellationOutcome>) -> Unit
+    ) {
+        val currentProfile = _currentProfile.value
+        val currentUserId = currentProfile.deviceId
+        val target = _reservations.value.find { it.id == reservationId }
+        if (target == null) {
+            onResult(Result.failure(NoSuchElementException("Reservation not found.")))
+            return
+        }
+
+        val campsite = _campsites.value.find { it.id == target.campsiteId }
+        val isOwner = target.ownerId == currentUserId || (campsite != null && campsite.ownerId == currentUserId)
+        val isAuthorizedAdmin = currentProfile.isAdmin && currentProfile.role == UserRole.ADMIN
+
+        when {
+            !isOwner && !isAuthorizedAdmin -> {
+                onResult(Result.failure(SecurityException("Only the campsite owner can cancel this reservation.")))
+                return
+            }
+            target.status != ReservationStatus.ACTIVE -> {
+                onResult(Result.failure(IllegalStateException("This reservation is already ${target.status.name.lowercase()}.")))
+                return
+            }
+            !target.isUpcomingAndCancellable() -> {
+                onResult(Result.failure(IllegalStateException("Only upcoming active reservations can be cancelled.")))
+                return
+            }
+        }
+
+        val cancelledAt = System.currentTimeMillis()
+        val cancelledReservation = target.copy(
+            status = ReservationStatus.CANCELLED,
+            cancelledAtMillis = cancelledAt
+        )
+
+        _reservations.update { list ->
+            list.map { if (it.id == reservationId) cancelledReservation else it }
+        }
+
+        val dateSummary = when {
+            cancelledReservation.bookedDates.isEmpty() -> "Dates not specified"
+            cancelledReservation.bookedDates.size == 1 -> cancelledReservation.bookedDates.first()
+            else -> "${cancelledReservation.bookedDates.first()} to ${cancelledReservation.bookedDates.last()}"
+        }
+        val formattedTime = SimpleDateFormat("MMM dd, yyyy · h:mm a", Locale.getDefault())
+            .format(Date(cancelledAt))
+        val siteName = cancelledReservation.campsiteName.ifBlank {
+            campsite?.name?.ifBlank { null } ?: "Campsite Reservation"
+        }
+        val trimmedReason = reason.trim()
+        val reasonSuffix = if (trimmedReason.isNotEmpty()) " Reason: $trimmedReason" else ""
+
+        val notificationDelivered = if (cancelledReservation.entrantId.isNotBlank()) {
+            val entrantNotification = AppNotification(
+                id = "notif-owner-cancel-${cancelledReservation.id}",
+                recipientId = cancelledReservation.entrantId,
+                senderId = currentUserId,
+                campsiteId = cancelledReservation.campsiteId,
+                title = "Reservation Cancelled by Owner",
+                message = "The campsite owner cancelled your booking at $siteName ($dateSummary). Confirmation ID: ${cancelledReservation.id}.$reasonSuffix",
+                timestamp = formattedTime,
+                isLotteryWin = false,
+                isSeen = false
+            )
+            _notifications.update { list ->
+                listOf(entrantNotification) + list.filterNot { it.id == entrantNotification.id }
+            }
+            true
+        } else {
+            false
+        }
+
+        onResult(
+            Result.success(
+                CancellationOutcome(
+                    cancelledReservation = cancelledReservation,
+                    notificationDelivered = notificationDelivered,
+                    notificationError = if (notificationDelivered) null else "Entrant ID missing; notification not sent."
+                )
+            )
+        )
+    }
+
     /** Adds an owner's waitlist notification to the in-memory notification list. */
     override fun sendWaitlistNotification(
         lotteryId: String,
@@ -1233,6 +1411,7 @@ object MockAppRepository : AppRepository {
         lotteryId: String,
         checkInMillis: Long,
         checkOutMillis: Long,
+        agreedToRules: Boolean,
         onResult: (String?) -> Unit
     ) {
         val site = _campsites.value.find { it.id == campsiteId }
@@ -1244,7 +1423,13 @@ object MockAppRepository : AppRepository {
         }
         val dates = bookingNights(checkInMillis, checkOutMillis)
         val error = bookingValidationError(
-            site, lottery, entrantId, checkInMillis, checkOutMillis, _reservations.value
+            site,
+            lottery,
+            entrantId,
+            checkInMillis,
+            checkOutMillis,
+            _reservations.value,
+            agreedToRules = agreedToRules
         )
         if (error != null) {
             onResult(error)
@@ -1257,7 +1442,8 @@ object MockAppRepository : AppRepository {
             entrantId = entrantId,
             ownerId = site.ownerId,
             bookedDates = dates,
-            status = ReservationStatus.ACTIVE
+            status = ReservationStatus.ACTIVE,
+            agreedToRules = agreedToRules
         )
         _reservations.update { it + booking }
         onResult(null)
@@ -1448,14 +1634,59 @@ object MockAppRepository : AppRepository {
         }
     }
 
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, true, onResult)")
+    )
+    @Suppress("DEPRECATION")
     override suspend fun createReservation(
         campsiteId: String,
         notificationId: String,
         startDate: String,
         endDate: String
+    ): Boolean = createReservation(
+        campsiteId = campsiteId,
+        notificationId = notificationId,
+        startDate = startDate,
+        endDate = endDate,
+        agreedToRules = true
+    )
+
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, agreedToRules, onResult)")
+    )
+    override suspend fun createReservation(
+        campsiteId: String,
+        notificationId: String,
+        startDate: String,
+        endDate: String,
+        agreedToRules: Boolean
     ): Boolean {
-        // Remove the winning notification once booked
-        _notifications.update { list -> list.filterNot { it.id == notificationId } }
+        if (!agreedToRules) return false
+        val checkInMillis = parseUtcIsoDateMillis(startDate) ?: return false
+        val checkOutMillis = parseUtcIsoDateMillis(endDate) ?: return false
+        val entrantId = _currentProfile.value.deviceId
+        val winningLottery = _lotteries.value.firstOrNull {
+            campsiteId in it.campsiteIds && entrantId in it.invitedWinnerIds
+        } ?: return false
+
+        val error = suspendCancellableCoroutine { cont ->
+            confirmBooking(
+                campsiteId = campsiteId,
+                lotteryId = winningLottery.id,
+                checkInMillis = checkInMillis,
+                checkOutMillis = checkOutMillis,
+                agreedToRules = agreedToRules
+            ) { bookingError ->
+                if (cont.isActive) cont.resume(bookingError)
+            }
+        }
+        if (error != null) return false
+
+        if (notificationId.isNotBlank()) {
+            _notifications.update { list -> list.filterNot { it.id == notificationId } }
+        }
         return true
     }
 }

@@ -68,6 +68,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.solace_temp.data.AppRepository
 import com.example.solace_temp.models.ReservationStatus
+import com.example.solace_temp.ui.components.CampsiteRulesAgreementSection
+import com.example.solace_temp.ui.components.DEFAULT_CAMPSITE_RULES_AND_POLICY
 import com.example.solace_temp.ui.components.ScratchRevealCanvas
 import com.example.solace_temp.ui.theme.CardSurface
 import com.example.solace_temp.ui.theme.Neutral300
@@ -83,6 +85,10 @@ import com.example.solace_temp.ui.theme.TabularText
 import com.example.solace_temp.ui.theme.solaceCardBorder
 import com.example.solace_temp.validation.WaitingListRules
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 // =========================================================================
 // ENTRANT LOTTERY DETAILS PLACEHOLDER SCREEN
@@ -121,6 +127,11 @@ fun EntrantLotteryPlaceholderScreen(
     var nowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
 
     var showBookingDialog by remember { mutableStateOf(false) }
+    var showRulesConfirmationDialog by remember { mutableStateOf(false) }
+    var pendingCheckInMillis by remember { mutableStateOf<Long?>(null) }
+    var pendingCheckOutMillis by remember { mutableStateOf<Long?>(null) }
+    var agreedToRules by remember { mutableStateOf(false) }
+    var dateSelectionError by remember { mutableStateOf<String?>(null) }
     var bookingFeedback by remember { mutableStateOf("") }
 
     LaunchedEffect(storedMembership, confirmedMembership) {
@@ -396,7 +407,14 @@ fun EntrantLotteryPlaceholderScreen(
                             }
 
                             Button(
-                                onClick = { showBookingDialog = true },
+                                onClick = {
+                                    agreedToRules = false
+                                    dateSelectionError = null
+                                    pendingCheckInMillis = null
+                                    pendingCheckOutMillis = null
+                                    showRulesConfirmationDialog = false
+                                    showBookingDialog = true
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(SolaceTokens.RadiusMD),
                                 colors = ButtonDefaults.buttonColors(
@@ -558,41 +576,138 @@ fun EntrantLotteryPlaceholderScreen(
                 // Date Range Picker Dialog for Winners
                 if (showBookingDialog) {
                     val dateState = rememberDateRangePickerState()
-                    val targetCampsiteId = primaryCampsite?.id ?: lottery.campsiteIds.firstOrNull().orEmpty()
                     val campStart = primaryCampsite?.bookingStartDateMillis ?: lottery.bookingStartMillis ?: 0L
                     val campEnd = primaryCampsite?.bookingEndDateMillis ?: lottery.bookingEndMillis ?: Long.MAX_VALUE
 
                     DatePickerDialog(
-                        onDismissRequest = { showBookingDialog = false },
+                        onDismissRequest = {
+                            showBookingDialog = false
+                            dateSelectionError = null
+                            agreedToRules = false
+                        },
                         confirmButton = {
                             TextButton(onClick = {
                                 val selStart = dateState.selectedStartDateMillis
                                 val selEnd = dateState.selectedEndDateMillis
 
-                                if (selStart == null || selEnd == null) {
-                                    bookingFeedback = "Error: Please select both a check-in and check-out date."
+                                if (selStart == null || selEnd == null || selEnd <= selStart) {
+                                    dateSelectionError = "Please select both a check-in and check-out date."
                                 } else if (selStart < campStart || selEnd > campEnd) {
-                                    bookingFeedback = "Error: Selected dates are outside allowed booking window of ${formatDateMillis(campStart)} to ${formatDateMillis(campEnd)}."
+                                    dateSelectionError =
+                                        "Selected dates are outside allowed booking window of ${formatUtcDateMillis(campStart)} to ${formatUtcDateMillis(campEnd)}."
                                 } else {
-                                    repository.confirmBooking(targetCampsiteId, lottery.id, selStart, selEnd) { err ->
-                                        if (err != null) {
-                                            bookingFeedback = "Error: $err"
+                                    dateSelectionError = null
+                                    pendingCheckInMillis = selStart
+                                    pendingCheckOutMillis = selEnd
+                                    agreedToRules = false
+                                    showBookingDialog = false
+                                    showRulesConfirmationDialog = true
+                                }
+                            }) {
+                                Text("Continue")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = {
+                                showBookingDialog = false
+                                dateSelectionError = null
+                                agreedToRules = false
+                            }) {
+                                Text("Cancel")
+                            }
+                        }
+                    ) {
+                        DateRangePicker(state = dateState, modifier = Modifier.weight(1f))
+                        dateSelectionError?.let { err ->
+                            Text(
+                                text = err,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Rules & Policy Confirmation Dialog before finalizing booking
+                val checkInMillis = pendingCheckInMillis
+                val checkOutMillis = pendingCheckOutMillis
+                if (showRulesConfirmationDialog && checkInMillis != null && checkOutMillis != null) {
+                    val targetCampsiteId = primaryCampsite?.id ?: lottery.campsiteIds.firstOrNull().orEmpty()
+                    val rulesText = primaryCampsite?.rulesAndPolicy?.ifBlank {
+                        DEFAULT_CAMPSITE_RULES_AND_POLICY
+                    } ?: DEFAULT_CAMPSITE_RULES_AND_POLICY
+
+                    AlertDialog(
+                        onDismissRequest = {
+                            showRulesConfirmationDialog = false
+                            agreedToRules = false
+                        },
+                        title = { Text("Review & Confirm Reservation") },
+                        text = {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceMD)
+                            ) {
+                                Text(
+                                    text = "Campsite: $campsiteNames",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Neutral900
+                                )
+                                TabularText(
+                                    text = "Stay: ${formatUtcDateMillis(checkInMillis)} – ${formatUtcDateMillis(checkOutMillis)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Neutral600,
+                                    maxLines = 2
+                                )
+                                CampsiteRulesAgreementSection(
+                                    rulesAndPolicy = rulesText,
+                                    agreedToRules = agreedToRules,
+                                    onAgreedChange = { agreedToRules = it }
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    if (!agreedToRules) return@Button
+                                    repository.confirmBooking(
+                                        campsiteId = targetCampsiteId,
+                                        lotteryId = lottery.id,
+                                        checkInMillis = checkInMillis,
+                                        checkOutMillis = checkOutMillis,
+                                        agreedToRules = true
+                                    ) { err ->
+                                        bookingFeedback = if (err != null) {
+                                            "Error: $err"
                                         } else {
-                                            bookingFeedback = "Success! Your reservation has been confirmed."
+                                            "Success! Your reservation has been confirmed."
                                         }
                                     }
-                                }
-                                showBookingDialog = false
-                            }) {
+                                    showRulesConfirmationDialog = false
+                                    agreedToRules = false
+                                },
+                                enabled = agreedToRules,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SolaceRed,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier.testTag("btn_confirm_booking")
+                            ) {
                                 Text("Confirm Booking")
                             }
                         },
                         dismissButton = {
-                            TextButton(onClick = { showBookingDialog = false }) { Text("Cancel") }
+                            TextButton(
+                                onClick = {
+                                    showRulesConfirmationDialog = false
+                                    agreedToRules = false
+                                }
+                            ) {
+                                Text("Cancel")
+                            }
                         }
-                    ) {
-                        DateRangePicker(state = dateState, modifier = Modifier.weight(1f))
-                    }
+                    )
                 }
 
                 // Leave Confirmation Dialog
@@ -629,4 +744,11 @@ fun EntrantLotteryPlaceholderScreen(
             }
         }
     }
+}
+
+private fun formatUtcDateMillis(millis: Long): String {
+    val formatter = SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    return formatter.format(Date(millis))
 }
