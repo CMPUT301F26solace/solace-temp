@@ -40,6 +40,7 @@ import kotlinx.coroutines.delay
  * @param repository Existing app repository; Firestore handles persistence.
  * @param modifier Optional layout modifier supplied by the details screen.
  */
+@Deprecated(message = "Use EntrantLotteryPlaceholderScreen instead")
 @Composable
 fun LotteryWaitingListSection(
     campsiteId: String,

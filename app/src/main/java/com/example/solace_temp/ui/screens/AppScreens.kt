@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.dp
 sealed class AppScreen(val route: String) {
     object EntrantNotifications : AppScreen("entrant_notifications")
     object EntrantReservations : AppScreen("entrant_reservations")
+    @Deprecated(
+        message = "Use EntrantLotteryPlaceholderScreen and confirmBooking instead."
+    )
     object CampsiteReservation : AppScreen("campsite_reservation/{campsiteId}/{notificationId}") {
         fun createRoute(campsiteId: String, notificationId: String) = "campsite_reservation/$campsiteId/$notificationId"
     }

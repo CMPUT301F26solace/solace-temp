@@ -23,6 +23,9 @@ import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
+@Deprecated(
+    message = "Use EntrantLotteryPlaceholderScreen and confirmBooking instead."
+)
 @Composable
 fun CampsiteReservationScreen(
     campsiteId: String,

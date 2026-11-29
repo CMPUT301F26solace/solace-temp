@@ -22,10 +22,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.suspendCancellableCoroutine
 import java.util.UUID
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.coroutines.resume
 
 /**
  * Interface defining the primary data access and domain operations for the application.
@@ -336,6 +338,10 @@ interface AppRepository {
      * @param lotteryId The unique ID of the lottery.
      * @param entrantId The unique ID of the entrant joining the waitlist.
      */
+    @Deprecated(
+        message = "Use joinWaitingListWithResult instead.",
+        replaceWith = ReplaceWith("joinWaitingListWithResult(lotteryId, entrantId) { onResult.onResult(it.exceptionOrNull()?.message) }")
+    )
     fun joinWaitingList(lotteryId: String, entrantId: String, onResult: WaitingListErrorCallback = WaitingListErrorCallback { })
     
     /**
@@ -343,6 +349,10 @@ interface AppRepository {
      * @param lotteryId The unique ID of the lottery.
      * @param entrantId The unique ID of the entrant leaving the waitlist.
      */
+    @Deprecated(
+        message = "Use leaveWaitingList with onResult callback instead.",
+        replaceWith = ReplaceWith("leaveWaitingList(lotteryId, entrantId) {}")
+    )
     fun leaveWaitingList(lotteryId: String, entrantId: String)
 
     /** Confirms selected camping nights for an invited lottery winner. Null means success. */
@@ -365,6 +375,7 @@ interface AppRepository {
      * @param entrantId The existing entrant device ID.
      * @param onResult Receives success or the reason entry failed.
      */
+    @Suppress("DEPRECATION")
     fun joinWaitingListWithResult(
         lotteryId: String,
         entrantId: String,
@@ -397,6 +408,7 @@ interface AppRepository {
      * @param entrantId The existing entrant device ID.
      * @param onResult Receives success after removal completes, or a failure.
      */
+    @Suppress("DEPRECATION")
     fun leaveWaitingList(
         lotteryId: String,
         entrantId: String,
@@ -463,7 +475,7 @@ interface AppRepository {
         // Identify all lotteries referencing this campsite and separate out open registration windows
         val linkedLotteries = lotteries.value.filter { campsiteId in it.campsiteIds }
         val openLotteries = linkedLotteries
-            .filter { canJoinLottery(it) }
+            .filter { WaitingListRules.entryError(it) == null }
             .map { it.id }
 
         // Count unfulfilled waitlist entries across undrawn or active lotteries
@@ -522,6 +534,10 @@ interface AppRepository {
      */
     suspend fun declineLotteryInvitation(notificationId: String, campsiteId: String)
 
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, agreedToRules, onResult)")
+    )
     suspend fun createReservation(
         campsiteId: String,
         notificationId: String,
@@ -529,6 +545,11 @@ interface AppRepository {
         endDate: String
     ): Boolean
 
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, agreedToRules, onResult)")
+    )
+    @Suppress("DEPRECATION")
     suspend fun createReservation(
         campsiteId: String,
         notificationId: String,
@@ -1085,33 +1106,57 @@ object MockAppRepository : AppRepository {
         }
     }
 
-    /** Simulates a user joining the waiting list for a mock lottery. */
-    override fun joinWaitingList(lotteryId: String, entrantId: String, onResult: WaitingListErrorCallback) {
+    /** Joins after checking [WaitingListRules] and reports the result. */
+    override fun joinWaitingListWithResult(
+        lotteryId: String,
+        entrantId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
         val lottery = _lotteries.value.find { it.id == lotteryId }
-        val error = when {
-            lottery == null -> "Lottery not found."
-            entrantId in lottery.waitingListEntrantIds -> null
-            !canJoinLottery(lottery) -> "Lottery is not accepting entrants."
-            lottery.waitlistCapacity != null &&
-                lottery.waitingListEntrantIds.size >= lottery.waitlistCapacity -> "Waitlist is full."
-            else -> null
+        val error = WaitingListRules.joinError(lottery, entrantId)
+        if (error != null) {
+            onResult(Result.failure(WaitingListException(error)))
+            return
         }
-        if (error == null && lottery != null && entrantId !in lottery.waitingListEntrantIds) {
-            _lotteries.update { list ->
-                list.map {
-                    if (it.id == lotteryId) it.copy(
-                        waitingListEntrantIds = it.waitingListEntrantIds + entrantId,
+        _lotteries.update { list ->
+            list.map {
+                if (it.id == lotteryId) {
+                    it.copy(
+                        waitingListEntrantIds = (it.waitingListEntrantIds + entrantId).distinct(),
                         waitlistJoinedAtMillis = it.waitlistJoinedAtMillis +
                             (entrantId to System.currentTimeMillis())
-                    ) else it
+                    )
+                } else {
+                    it
                 }
             }
         }
-        onResult.onResult(error)
+        onResult(Result.success(Unit))
     }
 
-    /** Simulates a user leaving the waiting list for a mock lottery. */
-    override fun leaveWaitingList(lotteryId: String, entrantId: String) {
+    /** Simulates a user joining the waiting list for a mock lottery. */
+    @Deprecated(
+        message = "Use joinWaitingListWithResult instead.",
+        replaceWith = ReplaceWith("joinWaitingListWithResult(lotteryId, entrantId) { onResult.onResult(it.exceptionOrNull()?.message) }")
+    )
+    override fun joinWaitingList(lotteryId: String, entrantId: String, onResult: WaitingListErrorCallback) {
+        joinWaitingListWithResult(lotteryId, entrantId) { result ->
+            onResult.onResult(result.exceptionOrNull()?.let(WaitingListRules::failureMessage))
+        }
+    }
+
+    /** Leaves the waiting list after checking [WaitingListRules] and reports the result. */
+    override fun leaveWaitingList(
+        lotteryId: String,
+        entrantId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val lottery = _lotteries.value.find { it.id == lotteryId }
+        val error = WaitingListRules.leaveError(lottery, entrantId)
+        if (error != null) {
+            onResult(Result.failure(WaitingListException(error)))
+            return
+        }
         _lotteries.update { list ->
             list.map {
                 if (it.id == lotteryId) {
@@ -1126,6 +1171,16 @@ object MockAppRepository : AppRepository {
                 }
             }
         }
+        onResult(Result.success(Unit))
+    }
+
+    /** Simulates a user leaving the waiting list for a mock lottery. */
+    @Deprecated(
+        message = "Use leaveWaitingList with onResult callback instead.",
+        replaceWith = ReplaceWith("leaveWaitingList(lotteryId, entrantId) {}")
+    )
+    override fun leaveWaitingList(lotteryId: String, entrantId: String) {
+        leaveWaitingList(lotteryId, entrantId) {}
     }
 
     /**
@@ -1579,6 +1634,11 @@ object MockAppRepository : AppRepository {
         }
     }
 
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, true, onResult)")
+    )
+    @Suppress("DEPRECATION")
     override suspend fun createReservation(
         campsiteId: String,
         notificationId: String,
@@ -1592,6 +1652,10 @@ object MockAppRepository : AppRepository {
         agreedToRules = true
     )
 
+    @Deprecated(
+        message = "Use confirmBooking instead.",
+        replaceWith = ReplaceWith("confirmBooking(campsiteId, lotteryId, checkInMillis, checkOutMillis, agreedToRules, onResult)")
+    )
     override suspend fun createReservation(
         campsiteId: String,
         notificationId: String,
@@ -1600,8 +1664,29 @@ object MockAppRepository : AppRepository {
         agreedToRules: Boolean
     ): Boolean {
         if (!agreedToRules) return false
-        // Remove the winning notification once booked
-        _notifications.update { list -> list.filterNot { it.id == notificationId } }
+        val checkInMillis = parseUtcIsoDateMillis(startDate) ?: return false
+        val checkOutMillis = parseUtcIsoDateMillis(endDate) ?: return false
+        val entrantId = _currentProfile.value.deviceId
+        val winningLottery = _lotteries.value.firstOrNull {
+            campsiteId in it.campsiteIds && entrantId in it.invitedWinnerIds
+        } ?: return false
+
+        val error = suspendCancellableCoroutine { cont ->
+            confirmBooking(
+                campsiteId = campsiteId,
+                lotteryId = winningLottery.id,
+                checkInMillis = checkInMillis,
+                checkOutMillis = checkOutMillis,
+                agreedToRules = agreedToRules
+            ) { bookingError ->
+                if (cont.isActive) cont.resume(bookingError)
+            }
+        }
+        if (error != null) return false
+
+        if (notificationId.isNotBlank()) {
+            _notifications.update { list -> list.filterNot { it.id == notificationId } }
+        }
         return true
     }
 }

@@ -13,6 +13,7 @@ import com.example.solace_temp.models.Campsite
 import com.example.solace_temp.models.Lottery
 import com.example.solace_temp.models.Reservation
 import com.example.solace_temp.models.ReservationStatus
+import java.text.ParsePosition
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -20,6 +21,19 @@ import java.util.TimeZone
 
 private const val DAY_MILLIS = 86_400_000L
 private const val MAX_BOOKING_NIGHTS = 60
+
+/** Parses a strict yyyy-MM-dd string as UTC midnight epoch milliseconds, or null if invalid. */
+internal fun parseUtcIsoDateMillis(value: String): Long? {
+    val trimmed = value.trim()
+    if (!Regex("\\d{4}-\\d{2}-\\d{2}").matches(trimmed)) return null
+    val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        isLenient = false
+        timeZone = TimeZone.getTimeZone("UTC")
+    }
+    val position = ParsePosition(0)
+    val date = format.parse(trimmed, position) ?: return null
+    return if (position.index == trimmed.length) date.time else null
+}
 
 /** DateRangePicker uses UTC midnight; store each booked night as yyyy-MM-dd. */
 internal fun bookingNights(checkInMillis: Long, checkOutMillis: Long): List<String> {

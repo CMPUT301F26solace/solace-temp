@@ -10,9 +10,16 @@
 package com.example.solace_temp.data
 
 import com.example.solace_temp.models.Lottery
+import com.example.solace_temp.validation.WaitingListRules
 
 /** Registration remains open to new entrants through the booking period. */
+@Deprecated(
+    message = "Use WaitingListRules.entryError instead.",
+    replaceWith = ReplaceWith(
+        "WaitingListRules.entryError(lottery, nowMillis) == null",
+        "com.example.solace_temp.validation.WaitingListRules"
+    )
+)
 internal fun canJoinLottery(lottery: Lottery, nowMillis: Long = System.currentTimeMillis()): Boolean {
-    return (lottery.registrationStartMillis == null || nowMillis >= lottery.registrationStartMillis) &&
-        (lottery.bookingEndMillis == null || nowMillis <= lottery.bookingEndMillis)
+    return WaitingListRules.entryError(lottery, nowMillis) == null
 }

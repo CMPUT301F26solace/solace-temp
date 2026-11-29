@@ -320,7 +320,7 @@ class LotteryToBookingWorkflowTest {
         repo.updateProfile(originalProfile.copy(deviceId = entrant2, role = UserRole.ENTRANT))
         var error2: String? = "Not set"
         repo.joinWaitingList(lottery.id, entrant2, com.example.solace_temp.data.WaitingListErrorCallback { error2 = it })
-        assertEquals("Waitlist is full.", error2)
+        assertEquals("This waiting list is full.", error2)
 
         // First entrant leaves
         repo.updateProfile(originalProfile.copy(deviceId = entrant1, role = UserRole.ENTRANT))

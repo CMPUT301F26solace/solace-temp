@@ -18,7 +18,7 @@ class OwnerWaitlistTest {
         )
         var error: String? = null
         MockAppRepository.joinWaitingList(lottery.id, "new-entrant", com.example.solace_temp.data.WaitingListErrorCallback { error = it })
-        assertEquals("Waitlist is full.", error)
+        assertEquals("This waiting list is full.", error)
         assertFalse(MockAppRepository.lotteries.value
             .first { it.id == lottery.id }.waitingListEntrantIds.contains("new-entrant"))
     }
