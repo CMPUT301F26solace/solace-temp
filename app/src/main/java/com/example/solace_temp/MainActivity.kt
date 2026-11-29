@@ -186,6 +186,8 @@ fun SolaceCampsiteApp() {
                             navItems.find { it == BottomNavItem.OwnerLottery } ?: navItems.first()
                         currentRoute?.startsWith("owner_reservations") == true ->
                             navItems.find { it == BottomNavItem.OwnerCampsites } ?: navItems.first()
+                        currentRoute?.startsWith("entrant_lottery_details") == true -> navItems.find {
+                            it == BottomNavItem.EntrantNotifications } ?: navItems.first()
                         else -> navItems.first()
                     }
 
@@ -237,8 +239,17 @@ fun SolaceCampsiteApp() {
                 composable(BottomNavItem.EntrantNotifications.route) {
                     EntrantNotificationsScreen(
                         repository = repository,
-                        onAcceptReservation = { campsiteId, _ ->
-                            navController.navigate("campsite_details/$campsiteId")
+                        onAcceptReservation = { campsiteId, notificationId ->
+                            val matchingLottery = lotteries.firstOrNull { lot ->
+                                (notificationId.startsWith("notif-${lot.id}-") || campsiteId in lot.campsiteIds) &&
+                                        profile.deviceId in lot.invitedWinnerIds
+                            } ?: lotteries.firstOrNull { campsiteId in it.campsiteIds }
+
+                            if (matchingLottery != null) {
+                                navController.navigate("entrant_lottery_details/${matchingLottery.id}")
+                            } else {
+                                navController.navigate("campsite_details/$campsiteId")
+                            }
                         },
                         onDeclineReservation = { notificationId, campsiteId ->
                             scope.launch {

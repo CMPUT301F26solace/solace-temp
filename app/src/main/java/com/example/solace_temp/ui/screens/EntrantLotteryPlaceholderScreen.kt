@@ -205,6 +205,10 @@ fun EntrantLotteryPlaceholderScreen(
             val activeBooking = reservations.find {
                 it.campsiteId in lottery.campsiteIds && it.entrantId == entrantId && it.status == ReservationStatus.ACTIVE
             }
+            var selectedCampsiteId by remember(lottery.id, lottery.campsiteIds) {
+                mutableStateOf(primaryCampsite?.id ?: lottery.campsiteIds.firstOrNull().orEmpty())
+            }
+            val selectedCampsite = associatedCampsites.find { it.id == selectedCampsiteId } ?: primaryCampsite
 
             Column(
                 modifier = Modifier
@@ -405,6 +409,31 @@ fun EntrantLotteryPlaceholderScreen(
                                     }
                                 }
                             }
+                            if (associatedCampsites.size > 1) {
+                                Text(
+                                    text = "Choose Campsite:",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Neutral900
+                                )
+                                associatedCampsites.forEach { site ->
+                                    val isSelected = site.id == selectedCampsite?.id
+                                    OutlinedButton(
+                                        onClick = { selectedCampsiteId = site.id },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = if (isSelected) StatusActiveBg else CardSurface,
+                                            contentColor = Neutral900
+                                        )
+                                    ) {
+                                        Text(
+                                            text = if (isSelected) "✓ ${site.name}" else site.name,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                        )
+                                    }
+                                }
+                            }
 
                             Button(
                                 onClick = {
@@ -576,8 +605,8 @@ fun EntrantLotteryPlaceholderScreen(
                 // Date Range Picker Dialog for Winners
                 if (showBookingDialog) {
                     val dateState = rememberDateRangePickerState()
-                    val campStart = primaryCampsite?.bookingStartDateMillis ?: lottery.bookingStartMillis ?: 0L
-                    val campEnd = primaryCampsite?.bookingEndDateMillis ?: lottery.bookingEndMillis ?: Long.MAX_VALUE
+                    val campStart = selectedCampsite?.bookingStartDateMillis ?: lottery.bookingStartMillis ?: 0L
+                    val campEnd = selectedCampsite?.bookingEndDateMillis ?: lottery.bookingEndMillis ?: Long.MAX_VALUE
 
                     DatePickerDialog(
                         onDismissRequest = {
@@ -633,8 +662,9 @@ fun EntrantLotteryPlaceholderScreen(
                 val checkInMillis = pendingCheckInMillis
                 val checkOutMillis = pendingCheckOutMillis
                 if (showRulesConfirmationDialog && checkInMillis != null && checkOutMillis != null) {
-                    val targetCampsiteId = primaryCampsite?.id ?: lottery.campsiteIds.firstOrNull().orEmpty()
-                    val rulesText = primaryCampsite?.rulesAndPolicy?.ifBlank {
+                    val targetCampsiteId = selectedCampsite?.id ?: lottery.campsiteIds.firstOrNull().orEmpty()
+                    val targetCampsiteName = selectedCampsite?.name ?: campsiteNames
+                    val rulesText = selectedCampsite?.rulesAndPolicy?.ifBlank {
                         DEFAULT_CAMPSITE_RULES_AND_POLICY
                     } ?: DEFAULT_CAMPSITE_RULES_AND_POLICY
 
@@ -649,7 +679,7 @@ fun EntrantLotteryPlaceholderScreen(
                                 verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceMD)
                             ) {
                                 Text(
-                                    text = "Campsite: $campsiteNames",
+                                    text = "Campsite: $targetCampsiteName",
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = Neutral900
@@ -678,10 +708,15 @@ fun EntrantLotteryPlaceholderScreen(
                                         checkOutMillis = checkOutMillis,
                                         agreedToRules = true
                                     ) { err ->
-                                        bookingFeedback = if (err != null) {
-                                            "Error: $err"
+                                        if (err != null) {
+                                            bookingFeedback = "Error: $err"
                                         } else {
-                                            "Success! Your reservation has been confirmed."
+                                            bookingFeedback = "Success! Your reservation has been confirmed."
+                                            repository.clearWinningNotifications(
+                                                campsiteId = targetCampsiteId,
+                                                lotteryId = lottery.id,
+                                                entrantId = entrantId
+                                            )
                                         }
                                     }
                                     showRulesConfirmationDialog = false
@@ -704,38 +739,6 @@ fun EntrantLotteryPlaceholderScreen(
                                     agreedToRules = false
                                 }
                             ) {
-                                Text("Cancel")
-                            }
-                        }
-                    )
-                }
-
-                // Leave Confirmation Dialog
-                if (showLeaveDialog) {
-                    AlertDialog(
-                        onDismissRequest = { showLeaveDialog = false },
-                        title = { Text("Leave waiting list?") },
-                        text = {
-                            Text("You will no longer be waiting for a place in this lottery draw.")
-                        },
-                        confirmButton = {
-                            TextButton(
-                                onClick = {
-                                    showLeaveDialog = false
-                                    if (!isSavingWaitlist) {
-                                        isSavingWaitlist = true
-                                        waitlistFeedback = null
-                                        repository.leaveWaitingList(lottery.id, entrantId) {
-                                            finishWaitlistAction(it, joined = false)
-                                        }
-                                    }
-                                }
-                            ) {
-                                Text("Leave")
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showLeaveDialog = false }) {
                                 Text("Cancel")
                             }
                         }

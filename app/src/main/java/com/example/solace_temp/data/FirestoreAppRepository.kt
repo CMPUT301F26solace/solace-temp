@@ -330,7 +330,14 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             .whereEqualTo("recipientId", deviceId)
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
-                _notifications.value = snapshot.toObjects(AppNotification::class.java)
+                _notifications.value = snapshot.documents.map { doc ->
+                    val parsed = doc.toObject(AppNotification::class.java) ?: AppNotification()
+                    val seenFlag = doc.getBoolean("isSeen") ?: doc.getBoolean("seen") ?: parsed.isSeen
+                    parsed.copy(
+                        id = doc.id,
+                        isSeen = seenFlag
+                    )
+                }
             }
     }
 
@@ -966,7 +973,8 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                         if (it.id == lotteryId) it.copy(invitedWinnerIds = winners, isDrawn = true) else it
                     }
                 }
-                sendWinnerNotifications(lottery, winners)
+                val losers = lottery.waitingListEntrantIds.filterNot { it in winners }
+                sendLotteryDrawNotifications(lottery, winners, losers)
             }
         }.addOnFailureListener { error ->
             Log.e("FirestoreRepo", "Lottery draw failed", error)
@@ -1017,7 +1025,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     override fun triggerExpiredLotteryDraws() {
         val now = System.currentTimeMillis()
         val expired = _lotteries.value.filter { lottery ->
-            val endMillis = lottery.registrationEndMillis
+            val endMillis = lottery.effectiveRegistrationEndMillis()
             endMillis != null && endMillis <= now && !lottery.isDrawn
         }
         expired.forEach { lottery ->
@@ -1026,11 +1034,23 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     }
 
     private fun sendWinnerNotifications(lottery: Lottery, winnerIds: List<String>) {
-        if (winnerIds.isEmpty()) return
+        sendLotteryDrawNotifications(lottery, winnerIds, emptyList())
+    }
+
+    private fun sendLotteryDrawNotifications(
+        lottery: Lottery,
+        winnerIds: List<String>,
+        loserIds: List<String>
+    ) {
+        if (winnerIds.isEmpty() && loserIds.isEmpty()) return
         val campsiteId = lottery.campsiteIds.firstOrNull().orEmpty()
         val campsiteName = _campsites.value.find { it.id == campsiteId }?.name ?: lottery.name
+        val profilesById = _profiles.value.associateBy { it.deviceId }
+        val batch = db.batch()
+        var writeCount = 0
 
         winnerIds.forEach { winnerId ->
+            if (profilesById[winnerId]?.receiveNotifications == false) return@forEach
             val notifId = "notif-${lottery.id}-$winnerId"
             val notification = AppNotification(
                 id = notifId,
@@ -1042,7 +1062,31 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 timestamp = "Just now",
                 isLotteryWin = true
             )
-            db.collection("notifications").document(notifId).set(notification)
+            batch.set(db.collection("notifications").document(notifId), notification)
+            writeCount++
+        }
+
+        loserIds.forEach { loserId ->
+            if (profilesById[loserId]?.receiveNotifications == false) return@forEach
+            val notifId = "notif-lose-${lottery.id}-$loserId"
+            val notification = AppNotification(
+                id = notifId,
+                recipientId = loserId,
+                senderId = lottery.ownerId,
+                campsiteId = campsiteId,
+                title = "Lottery Draw Update",
+                message = "$campsiteName · You were not selected in this draw, but remain on the waitlist in case a spot opens.",
+                timestamp = "Just now",
+                isLotteryWin = false
+            )
+            batch.set(db.collection("notifications").document(notifId), notification)
+            writeCount++
+        }
+
+        if (writeCount > 0) {
+            batch.commit().addOnFailureListener { error ->
+                Log.e("FirestoreRepo", "Failed to send lottery draw notifications for ${lottery.id}", error)
+            }
         }
     }
 
@@ -1515,13 +1559,80 @@ class FirestoreAppRepository(context: Context) : AppRepository {
      * @param notificationIds List of notification IDs to mark as seen.
      */
     override fun markNotificationsAsSeen(notificationIds: List<String>) {
-        if (notificationIds.isEmpty()) return
-        val targetIds = notificationIds.toSet()
+        val validIds = notificationIds.filter { it.isNotBlank() }.toSet()
+        if (validIds.isEmpty()) return
         _notifications.update { list ->
-            list.map { if (it.id in targetIds) it.copy(isSeen = true) else it }
+            list.map { if (it.id in validIds) it.copy(isSeen = true) else it }
         }
-        targetIds.forEach { id ->
-            db.collection("notifications").document(id).update("isSeen", true)
+        validIds.forEach { id ->
+            db.collection("notifications").document(id)
+                .update(mapOf("isSeen" to true, "seen" to true))
         }
     }
+
+    /**
+     * Removes consumed lottery win notifications from local state and Firestore once an entrant
+     * confirms their reservation.
+     *
+     * @param campsiteId The unique identifier of the booked campsite.
+     * @param lotteryId The unique identifier of the lottery whose invitation was accepted.
+     * @param entrantId The device ID of the entrant who confirmed the reservation.
+     */
+    override fun clearWinningNotifications(campsiteId: String, lotteryId: String, entrantId: String) {
+        val matchingIds = _notifications.value
+            .filter { notif ->
+                notif.id.isNotBlank() &&
+                        notif.isLotteryWin &&
+                        (notif.recipientId.isBlank() || notif.recipientId == entrantId) &&
+                        (notif.campsiteId == campsiteId || notif.id.startsWith("notif-$lotteryId-"))
+            }
+            .map { it.id }
+            .toSet()
+
+        if (matchingIds.isNotEmpty()) {
+            _notifications.update { list -> list.filterNot { it.id in matchingIds } }
+            matchingIds.forEach { id ->
+                db.collection("notifications").document(id).delete()
+            }
+        }
+
+        // Also clean up any matching Firestore documents directly by recipientId
+        db.collection("notifications")
+            .whereEqualTo("recipientId", entrantId)
+            .get()
+            .addOnSuccessListener { snap ->
+                snap.documents.forEach { doc ->
+                    val isWin = doc.getBoolean("isLotteryWin") ?: doc.getBoolean("lotteryWin") ?: false
+                    val docCampsiteId = doc.getString("campsiteId").orEmpty()
+                    if (isWin && (docCampsiteId == campsiteId || doc.id.startsWith("notif-$lotteryId-"))) {
+                        doc.reference.delete()
+                    }
+                }
+            }
+    }
+
+    /**
+     * Deletes already-seen informational (non-winning) notifications from local state and Firestore
+     * after the entrant has viewed them and left the Notifications tab.
+     *
+     * @param entrantId The device ID of the entrant whose viewed notifications should be cleared.
+     */
+    override fun clearViewedInformationalNotifications(entrantId: String) {
+        val toDelete = _notifications.value
+            .filter { notif ->
+                notif.id.isNotBlank() &&
+                        !notif.isLotteryWin &&
+                        notif.isSeen &&
+                        (notif.recipientId.isBlank() || notif.recipientId == entrantId)
+            }
+            .map { it.id }
+            .toSet()
+
+        if (toDelete.isEmpty()) return
+        _notifications.update { list -> list.filterNot { it.id in toDelete } }
+        toDelete.forEach { id ->
+            db.collection("notifications").document(id).delete()
+        }
+    }
+
 }

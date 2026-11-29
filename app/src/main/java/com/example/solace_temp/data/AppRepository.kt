@@ -368,6 +368,23 @@ interface AppRepository {
     }
 
     /**
+     * Removes consumed lottery win notifications for an entrant once they confirm a booking.
+     *
+     * @param campsiteId The unique identifier of the booked campsite.
+     * @param lotteryId The unique identifier of the lottery whose invitation was accepted.
+     * @param entrantId The device ID of the entrant who confirmed the reservation.
+     */
+    fun clearWinningNotifications(campsiteId: String, lotteryId: String, entrantId: String) {}
+
+    /**
+     * Removes already-seen informational (non-pending-invitation) notifications for an entrant
+     * once they have viewed the Notifications screen and navigated away.
+     *
+     * @param entrantId The device ID of the entrant whose viewed notifications should be cleared.
+     */
+    fun clearViewedInformationalNotifications(entrantId: String) {}
+
+    /**
      * Joins after checking the current lottery and reports completion (US 01.02.01).
      * Bridges the existing string-error callback; Firestore overrides it atomically.
      *
@@ -434,13 +451,28 @@ interface AppRepository {
     fun drawLotteryWinners(lotteryId: String)
 
     /**
+     * Resolves the effective registration deadline in epoch milliseconds.
+     * Falls back to the end of [Lottery.registrationEnd] (UTC) if [Lottery.registrationEndMillis] is null.
+     */
+    fun Lottery.effectiveRegistrationEndMillis(): Long? {
+        registrationEndMillis?.let { return it }
+        if (registrationEnd.isBlank()) return null
+        val formatter = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            isLenient = false
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }
+        val parsed = runCatching { formatter.parse(registrationEnd.trim()) }.getOrNull() ?: return null
+        return parsed.time + 86_399_999L
+    }
+
+    /**
      * Automatically triggers winner drawing for all lotteries whose registration
      * deadline has passed and winners have not been drawn yet.
      */
     fun triggerExpiredLotteryDraws() {
         val now = System.currentTimeMillis()
         lotteries.value.filter { lottery ->
-            val endMillis = lottery.registrationEndMillis
+            val endMillis = lottery.effectiveRegistrationEndMillis()
             endMillis != null && endMillis <= now && !lottery.isDrawn
         }.forEach { lottery ->
             drawLotteryWinners(lottery.id)

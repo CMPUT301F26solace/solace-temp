@@ -48,6 +48,13 @@ fun EntrantNotificationsScreen(
         }
     }
 
+    // Clear already-seen informational notifications when navigating away from Notifications
+    DisposableEffect(profile.deviceId) {
+        onDispose {
+            repository.clearViewedInformationalNotifications(profile.deviceId)
+        }
+    }
+
     Scaffold(
         topBar = { TopAppBar(title = { Text("Notifications", fontWeight = FontWeight.Bold) }) }
     ) { innerPadding ->

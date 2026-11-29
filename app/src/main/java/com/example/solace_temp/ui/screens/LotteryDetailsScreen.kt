@@ -82,6 +82,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.solace_temp.data.AppRepository
+import com.example.solace_temp.data.MockAppRepository.effectiveRegistrationEndMillis
 import com.example.solace_temp.models.Lottery
 import com.example.solace_temp.models.ReservationStatus
 import com.example.solace_temp.models.UserRole
@@ -267,7 +268,7 @@ fun LotteryDetailsScreen(
             LaunchedEffect(lottery.id) {
                 while (true) {
                     val current = latestLottery
-                    val end = current.registrationEndMillis
+                    val end = current.effectiveRegistrationEndMillis()
                     if (end != null && end <= countdownNow && !current.isDrawn) {
                         repository.drawLotteryWinners(current.id)
                     }
@@ -281,8 +282,8 @@ fun LotteryDetailsScreen(
             }
             val (statusBg, statusFg) = statusColors(lotteryStatus)
             val isOwnerOrAdmin = lottery.ownerId == profile.deviceId || (profile.isAdmin && profile.role == UserRole.ADMIN)
-            val isPastDeadline by remember(lottery.registrationEndMillis) {
-                derivedStateOf { (lottery.registrationEndMillis ?: Long.MAX_VALUE) <= countdownNow }
+            val isPastDeadline by remember(lottery.registrationEndMillis, lottery.registrationEnd) {
+                derivedStateOf { (lottery.effectiveRegistrationEndMillis() ?: Long.MAX_VALUE) <= countdownNow }
             }
             var showEditLotteryDialog by remember { mutableStateOf(false) }
             var isWinnersRevealed by rememberSaveable(lottery.id) { mutableStateOf(false) }
