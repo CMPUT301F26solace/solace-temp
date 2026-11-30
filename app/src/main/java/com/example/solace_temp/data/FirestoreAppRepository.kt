@@ -10,16 +10,33 @@
  */
 package com.example.solace_temp.data
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
-import android.provider.Settings
 import android.util.Log
-import com.example.solace_temp.models.*
+import com.example.solace_temp.models.AdminAuditAccessLog
+import com.example.solace_temp.models.AdminImageRemovalLog
+import com.example.solace_temp.models.AdminRatingRemovalLog
+import com.example.solace_temp.models.AppNotification
+import com.example.solace_temp.models.BroadcastNotification
+import com.example.solace_temp.models.Campsite
+import com.example.solace_temp.models.CampsiteReview
+import com.example.solace_temp.models.CancellationOutcome
+import com.example.solace_temp.models.Lottery
+import com.example.solace_temp.models.MediaEntityType
+import com.example.solace_temp.models.NotificationChannel
+import com.example.solace_temp.models.NotificationDeliveryStatus
+import com.example.solace_temp.models.NotificationType
+import com.example.solace_temp.models.OwnerEntrantMessage
+import com.example.solace_temp.models.Profile
+import com.example.solace_temp.models.Reservation
+import com.example.solace_temp.models.ReservationStatus
+import com.example.solace_temp.models.SystemNotificationLog
+import com.example.solace_temp.models.UploadedMediaAsset
+import com.example.solace_temp.models.UserRole
+import com.example.solace_temp.models.isUpcomingAndCancellable
 import com.example.solace_temp.validation.WaitingListException
 import com.example.solace_temp.validation.WaitingListRules
 import com.example.solace_temp.validation.WaitlistNotificationRules
-import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.GlobalScope
@@ -32,11 +49,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
-import java.util.UUID
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.coroutines.resume
 
 /**
@@ -100,6 +117,9 @@ class FirestoreAppRepository(context: Context) : AppRepository {
 
     /** Mutable flow containing the current user's notifications. */
     private val _notifications = MutableStateFlow<List<AppNotification>>(emptyList())
+
+    /** Prevents [listenToCurrentProfile] from immediately recreating a deleted profile doc. */
+    private var isProfileDeleted = false
     
     /** Exposes the list of notifications flow. */
     override val notifications: StateFlow<List<AppNotification>> = _notifications.asStateFlow()
@@ -231,13 +251,14 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 return@addSnapshotListener
             }
             if (snapshot != null && snapshot.exists()) {
+                isProfileDeleted = false
                 val profile = snapshot.toObject(Profile::class.java)
                 if (profile != null) {
                     val rawAdmin = snapshot.getBoolean("admin") ?: snapshot.getBoolean("isAdmin")
                     val updated = if (rawAdmin != null) profile.copy(isAdmin = rawAdmin) else profile
                     _currentProfile.value = updated
                 }
-            } else {
+            } else if (!isProfileDeleted) {
                 // First time this device opens the app -> create profile document in Firestore
                 docRef.set(_currentProfile.value)
             }
@@ -262,6 +283,97 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         db.collection("campsites").addSnapshotListener { snapshot, error ->
             if (error != null || snapshot == null) return@addSnapshotListener
             _campsites.value = snapshot.toObjects(Campsite::class.java)
+        }
+    }
+
+    override fun deleteEntrantProfile(
+        entrantId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val targetId = entrantId.ifBlank { deviceId }
+        if (targetId.isBlank()) {
+            onResult(Result.failure(IllegalStateException("Profile ID is unavailable.")))
+            return
+        }
+
+        val profileToDelete = _profiles.value.find { it.deviceId == targetId }
+            ?: _currentProfile.value.takeIf { it.deviceId == targetId }
+
+        fun removeFromWaitingListsAndProfile() {
+            if (targetId == deviceId) {
+                isProfileDeleted = true
+            }
+
+            // 1. Remove entrant from all lotteries' waiting lists in Firestore
+            db.collection("lotteries").get()
+                .addOnSuccessListener { snap ->
+                    val batch = db.batch()
+                    for (doc in snap.documents) {
+                        val lot = doc.toObject(Lottery::class.java) ?: continue
+                        if (targetId in lot.waitingListEntrantIds || targetId in lot.waitlistJoinedAtMillis) {
+                            val updatedWaitlist = lot.waitingListEntrantIds.filterNot { it == targetId }
+                            val updatedJoinedAt = lot.waitlistJoinedAtMillis - targetId
+                            batch.update(
+                                doc.reference,
+                                mapOf(
+                                    "waitingListEntrantIds" to updatedWaitlist,
+                                    "waitlistJoinedAtMillis" to updatedJoinedAt
+                                )
+                            )
+                        }
+                    }
+
+                    // 2. Permanently delete the entrant's profile document
+                    batch.delete(db.collection("profiles").document(targetId))
+
+                    batch.commit()
+                        .addOnSuccessListener {
+                            _profiles.update { list -> list.filterNot { it.deviceId == targetId } }
+                            _lotteries.update { list ->
+                                list.map { lot ->
+                                    lot.copy(
+                                        waitingListEntrantIds = lot.waitingListEntrantIds.filterNot { it == targetId },
+                                        waitlistJoinedAtMillis = lot.waitlistJoinedAtMillis - targetId
+                                    )
+                                }
+                            }
+                            if (targetId == deviceId) {
+                                _currentProfile.value = Profile(
+                                    deviceId = targetId,
+                                    name = "",
+                                    email = "",
+                                    phone = "",
+                                    role = UserRole.ENTRANT,
+                                    isAdmin = false
+                                )
+                            }
+                            onResult(Result.success(Unit))
+                        }
+                        .addOnFailureListener { err ->
+                            isProfileDeleted = false
+                            Log.e("FirestoreRepo", "Failed to delete profile $targetId", err)
+                            onResult(Result.failure(err))
+                        }
+                }
+                .addOnFailureListener { err ->
+                    isProfileDeleted = false
+                    Log.e("FirestoreRepo", "Failed to load lotteries for profile deletion", err)
+                    onResult(Result.failure(err))
+                }
+        }
+
+        // Delete associated profile picture from Firebase Storage if present
+        val imageUrl = profileToDelete?.profileImageUrl.orEmpty()
+        if (imageUrl.isNotBlank() && (imageUrl.startsWith("gs://") || imageUrl.contains("firebasestorage"))) {
+            runCatching {
+                FirebaseStorage.getInstance().getReferenceFromUrl(imageUrl).delete()
+                    .addOnCompleteListener { removeFromWaitingListsAndProfile() }
+            }.onFailure {
+                Log.w("FirestoreRepo", "Could not resolve storage ref for profile image, continuing deletion", it)
+                removeFromWaitingListsAndProfile()
+            }
+        } else {
+            removeFromWaitingListsAndProfile()
         }
     }
 
@@ -565,6 +677,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
 
     /** Switches the local and remote profile role. */
     override fun switchRole(newRole: UserRole) {
+        if (isProfileDeleted) return
         if (newRole == UserRole.ADMIN && !_currentProfile.value.isAdmin) {
             return
         }
@@ -575,6 +688,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
 
     /** Updates the profile information in Firestore. */
     override fun updateProfile(profile: Profile) {
+        isProfileDeleted = false
         _currentProfile.value = profile
         db.collection("profiles").document(deviceId).set(profile)
     }
@@ -588,6 +702,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         profile: Profile,
         onResult: (Result<Unit>) -> Unit
     ) {
+        isProfileDeleted = false
         db.collection("profiles")
             .document(deviceId)
             .set(profile)
