@@ -4,7 +4,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.*
 import com.example.solace_temp.data.AppRepository
 import com.example.solace_temp.data.WaitingListErrorCallback
-import com.example.solace_temp.data.MockAppRepository
 import com.example.solace_temp.models.AppNotification
 import com.example.solace_temp.models.Campsite
 import com.example.solace_temp.models.Lottery
@@ -191,9 +190,34 @@ class ProfileAndRoleScreenTest {
 
     @Test
     fun profileAndRoleScreen_showsSwitcherForAdminOnly() {
-        // 1. Test as an Admin
-        val adminRepo =
-            MockAppRepository // You may need to create a specific mock instance where isAdmin = true
+        // 1. Test as an Admin with an isolated repository so shared MockAppRepository state never interferes
+        val adminProfile = Profile(isAdmin = true, role = UserRole.ADMIN)
+        val adminRepo = object : AppRepository {
+            override val currentProfile = MutableStateFlow(adminProfile)
+            override val profiles = MutableStateFlow(emptyList<Profile>())
+            override val campsites = MutableStateFlow(emptyList<Campsite>())
+            override val lotteries = MutableStateFlow(emptyList<Lottery>())
+            override val reservations = MutableStateFlow(emptyList<Reservation>())
+            override val notifications = MutableStateFlow(emptyList<AppNotification>())
+            override val lotteryLoadError = MutableStateFlow<String?>(null)
+
+            override fun switchRole(newRole: UserRole) {}
+            override fun updateProfile(profile: Profile) {}
+            override fun createCampsite(campsite: Campsite): Campsite = campsite
+            override fun createLottery(lottery: Lottery): Lottery = lottery
+            override fun joinWaitingList(lotteryId: String, entrantId: String, onResult: WaitingListErrorCallback) { onResult.onResult(null) }
+            override fun leaveWaitingList(lotteryId: String, entrantId: String) {}
+            override fun drawLotteryWinners(lotteryId: String) {}
+            override fun redrawLottery(lotteryId: String) {}
+            override suspend fun declineLotteryInvitation(
+                notificationId: String,
+                campsiteId: String
+            ) {
+                // Not needed for these tests.
+            }
+            override suspend fun createReservation(campsiteId: String, notificationId: String, startDate: String, endDate: String): Boolean = error("Not used in this test")
+            override fun removeCampsiteAsAdmin(campsiteId: String) {}
+        }
 
         composeTestRule.setContent {
             ProfileAndRoleScreen(repository = adminRepo)

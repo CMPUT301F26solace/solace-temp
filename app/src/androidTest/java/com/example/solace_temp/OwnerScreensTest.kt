@@ -170,7 +170,15 @@ class OwnerScreensTest {
                 waitlistCapacity = 1, waitingListEntrantIds = listOf("existing")
             )
         )
-        rule.setContent { MaterialTheme { CampsiteDetailsScreen("camp", repo, {}) } }
+        rule.setContent {
+            MaterialTheme {
+                EntrantLotteryPlaceholderScreen(
+                    lotteryId = "lot",
+                    repository = repo,
+                    onBack = {}
+                )
+            }
+        }
         rule.onNodeWithTag("waitlist_status_lot")
             .performScrollTo()
             .assertTextEquals("This waiting list is full.")

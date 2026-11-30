@@ -1,11 +1,13 @@
 package com.example.solace_temp
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.solace_temp.data.AppRepository
@@ -241,6 +243,8 @@ class OwnerLotteriesScreenTest {
         composeTestRule.onNodeWithTag("btn_confirm_join_lottery").performClick()
 
         composeTestRule.onNodeWithTag("joint_invite_card_lot-joint").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("owner_lotteries_list")
+            .performScrollToNode(hasTestTag("joint_lottery_badge_lot-joint"))
         composeTestRule.onNodeWithTag("joint_lottery_badge_lot-joint").assertIsDisplayed()
         composeTestRule.onNodeWithText("Joint Lottery · 2 Owners").assertIsDisplayed()
 

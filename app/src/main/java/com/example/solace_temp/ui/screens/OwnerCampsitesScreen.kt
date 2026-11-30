@@ -317,7 +317,9 @@ fun OwnerCampsitesScreen(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("owner_campsites_list"),
             contentPadding = PaddingValues(
                 horizontal = SolaceTokens.SpaceLG,
                 vertical = SolaceTokens.SpaceLG
