@@ -68,6 +68,7 @@ fun ProfileAndRoleScreen(
     var nameError by remember { mutableStateOf<String?>(null) }
     var emailError by remember { mutableStateOf<String?>(null) }
     var phoneError by remember { mutableStateOf<String?>(null) }
+    var savingPhoto by remember(profile.deviceId) { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var saveFeedback by remember { mutableStateOf<String?>(null) }
 
@@ -80,6 +81,8 @@ fun ProfileAndRoleScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text("Your Profile", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+
+        ProfilePhoto(repository, profile, savingPhoto, !isSaving) { savingPhoto = it }
 
         // Acceptance Criteria: Admin can navigate between views within the same profile
         if (profile.isAdmin) {
@@ -159,7 +162,7 @@ fun ProfileAndRoleScreen(
 
                 Button(
                     onClick = {
-                        if (!isSaving) {
+                        if (!isSaving && !savingPhoto) {
                             val trimmedName = name.trim()
                             val trimmedEmail = email.trim()
                             val trimmedPhone = phone.trim()
@@ -188,7 +191,7 @@ fun ProfileAndRoleScreen(
                             }
                         }
                     },
-                    enabled = !isSaving,
+                    enabled = !isSaving && !savingPhoto,
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE11D48)),
                     modifier = Modifier.fillMaxWidth().testTag("profile_save")
                 ) {
