@@ -1,8 +1,8 @@
 /**
  * Models.kt
- * 
+ *
  * Purpose: Contains all the data classes and enums used across the application.
- * 
+ *
  * Needs Change/Issues:
  * - This is a monolithic file containing multiple distinct models. Each model (e.g., Profile, Campsite, Lottery) should be moved to its own file for better maintainability.
  */
@@ -24,7 +24,7 @@ enum class UserRole {
 
 /**
  * Represents geographical coordinates and associated location name.
- * 
+ *
  * @property latitude The latitude of the location.
  * @property longitude The longitude of the location.
  * @property locationName The human-readable name of the location.
@@ -42,7 +42,7 @@ enum class AccountStatus {
 
 /**
  * Represents a user profile in the system.
- * 
+ *
  * @property deviceId The unique hardware ID for the user's device.
  * @property name The user's full name.
  * @property email The user's email address.
@@ -75,7 +75,7 @@ enum class CampsiteStatus {
 
 /**
  * Represents a campsite registered in the system.
- * 
+ *
  * @property id The unique identifier for the campsite.
  * @property ownerId The device ID of the user who owns the campsite.
  * @property name The name of the campsite.
@@ -84,6 +84,7 @@ enum class CampsiteStatus {
  * @property maxOccupancy The maximum number of guests allowed.
  * @property pricePerNight The cost per night to stay.
  * @property rating The average user rating of the campsite.
+ * @property ratingCount The total number of submitted ratings for the campsite.
  * @property imageUrl Optional URL for a cover image of the campsite.
  * @property amenities A list of amenities available at the campsite.
  * @property status The administrative status of the campsite ([CampsiteStatus.ACTIVE], [CampsiteStatus.DRAFT], or [CampsiteStatus.FLAGGED]).
@@ -119,7 +120,7 @@ data class Campsite(
 
 /**
  * Represents a lottery system for one or more campsites.
- * 
+ *
  * @property id The unique identifier for the lottery.
  * @property name The name of the lottery.
  * @property campsiteIds The list of campsite IDs associated with this lottery.
@@ -180,7 +181,7 @@ enum class ReservationStatus {
 
 /**
  * Represents a booking/reservation for a campsite.
- * 
+ *
  * @property id The unique identifier for the reservation.
  * @property campsiteId The ID of the booked campsite.
  * @property campsiteName The name of the booked campsite.
@@ -189,6 +190,8 @@ enum class ReservationStatus {
  * @property bookedDates The list of dates reserved.
  * @property status The current [ReservationStatus].
  * @property agreedToRules Indicates whether the entrant has accepted the campsite rules.
+ * @property cancelledAtMillis Optional timestamp in milliseconds when the reservation was cancelled.
+ * @property totalPrice Optional total price in CAD recorded for the reservation.
  */
 data class Reservation(
     val id: String = "",
@@ -205,7 +208,7 @@ data class Reservation(
 
 /**
  * Represents a notification sent to a user.
- * 
+ *
  * @property id The unique identifier for the notification.
  * @property recipientId The ID of the user receiving the notification.
  * @property senderId The ID of the user or system sending the notification.
@@ -216,6 +219,7 @@ data class Reservation(
  * @property isLotteryWin Indicates if this notification represents a lottery win.
  * @property isSeen Indicates if the notification has been viewed by the recipient.
  * @property broadcastId ID of the owner broadcast this notification belongs to, or blank if it was sent by the system.
+ * @property reservationConfirmationId Optional reservation confirmation ID linked to this notification.
  */
 data class AppNotification(
     val id: String = "",
@@ -279,6 +283,21 @@ enum class NotificationChannel {
 
 /**
  * Represents a system-wide notification log entry for administrative review.
+ *
+ * @property id Unique identifier for the notification log entry.
+ * @property senderId Device or account ID of the sender.
+ * @property senderName Display name of the sender.
+ * @property senderRole [UserRole] of the sender.
+ * @property recipientIds Device IDs of the targeted recipients.
+ * @property targetAudienceGroup Label describing the target audience group.
+ * @property campsiteId Relevant campsite ID, if applicable.
+ * @property campsiteName Relevant campsite name, if applicable.
+ * @property title Notification title.
+ * @property messageBody Full notification body text.
+ * @property type Category of notification ([NotificationType]).
+ * @property deliveryStatus Current delivery status ([NotificationDeliveryStatus]).
+ * @property channel Delivery channel used ([NotificationChannel]).
+ * @property timestampMillis Epoch timestamp in milliseconds when the notification was logged.
  */
 data class SystemNotificationLog(
     val id: String = "",
@@ -299,6 +318,15 @@ data class SystemNotificationLog(
 
 /**
  * Represents an administrative audit trail record for user profile removals.
+ *
+ * @property id Unique identifier for the audit log entry.
+ * @property adminId Device ID of the administrator performing the removal.
+ * @property adminName Display name of the administrator.
+ * @property targetUserId Device ID of the removed user profile.
+ * @property targetUserName Display name of the removed user.
+ * @property targetUserEmail Email address of the removed user.
+ * @property reason Recorded reason for removing the profile.
+ * @property timestampMillis Epoch timestamp in milliseconds when the removal occurred.
  */
 data class AdminProfileRemovalLog(
     val id: String = "",
@@ -313,6 +341,17 @@ data class AdminProfileRemovalLog(
 
 /**
  * Represents an administrative audit log entry for campsite owner policy enforcement removals.
+ *
+ * @property id Unique identifier for the audit log entry.
+ * @property adminId Device ID of the administrator performing the removal.
+ * @property adminName Display name of the administrator.
+ * @property targetOwnerId Device ID of the removed campsite owner.
+ * @property targetOwnerName Display name of the removed owner.
+ * @property targetOwnerEmail Email address of the removed owner.
+ * @property policyViolationReason Recorded policy violation reason.
+ * @property affectedCampsitesCount Number of campsites removed or deactivated.
+ * @property affectedEntrantsNotifiedCount Number of affected entrants notified.
+ * @property timestampMillis Epoch timestamp in milliseconds when the removal occurred.
  */
 data class AdminOwnerRemovalLog(
     val id: String = "",
@@ -334,6 +373,14 @@ enum class MediaEntityType {
 
 /**
  * Represents an uploaded media asset across the platform for administrative moderation.
+ *
+ * @property id Unique identifier for the media asset.
+ * @property entityId Identifier of the associated campsite or profile.
+ * @property entityType Type of entity owning the image ([MediaEntityType]).
+ * @property entityName Display name of the associated campsite or user.
+ * @property ownerId Device ID of the user who uploaded the asset.
+ * @property imageUrl URL or URI pointing to the uploaded image.
+ * @property timestampMillis Epoch timestamp in milliseconds when the asset was uploaded.
  */
 data class UploadedMediaAsset(
     val id: String = "",
@@ -347,6 +394,16 @@ data class UploadedMediaAsset(
 
 /**
  * Represents an administrative audit log entry for image removals.
+ *
+ * @property id Unique identifier for the audit log entry.
+ * @property adminId Device ID of the administrator performing the removal.
+ * @property adminName Display name of the administrator.
+ * @property entityId Identifier of the campsite or profile whose image was removed.
+ * @property entityType Type of entity owning the removed image ([MediaEntityType]).
+ * @property entityName Display name of the associated campsite or user.
+ * @property imageUrl URL of the removed image.
+ * @property reason Recorded moderation reason for removing the image.
+ * @property timestampMillis Epoch timestamp in milliseconds when the removal occurred.
  */
 data class AdminImageRemovalLog(
     val id: String = "",
@@ -363,6 +420,17 @@ data class AdminImageRemovalLog(
 /**
  * Represents a grouped rating and review submitted for a campsite.
  * Removing either the rating or review removes both (grouped together).
+ *
+ * @property id Unique identifier for the review.
+ * @property campsiteId Identifier of the reviewed campsite.
+ * @property campsiteName Name of the reviewed campsite.
+ * @property authorId Device ID of the entrant who submitted the review.
+ * @property authorName Display name of the review author.
+ * @property rating Numeric star rating submitted by the entrant.
+ * @property reviewText Written feedback submitted with the rating.
+ * @property timestampMillis Epoch timestamp in milliseconds when the review was submitted.
+ * @property isRemoved True if the review has been archived/soft-deleted by an administrator.
+ * @property removalReason Optional administrative reason if the review was removed.
  */
 data class CampsiteReview(
     val id: String = "",
@@ -379,6 +447,19 @@ data class CampsiteReview(
 
 /**
  * Represents an administrative audit log entry for campsite rating and review removals.
+ *
+ * @property id Unique identifier for the audit log entry.
+ * @property adminId Device ID of the administrator performing the removal.
+ * @property adminName Display name of the administrator.
+ * @property campsiteId Identifier of the campsite whose review was removed.
+ * @property campsiteName Name of the campsite.
+ * @property reviewId Identifier of the removed [CampsiteReview].
+ * @property authorId Device ID of the review author.
+ * @property authorName Display name of the review author.
+ * @property rating Numeric rating that was removed.
+ * @property reviewText Review text content that was removed.
+ * @property reason Recorded policy violation reason for removal.
+ * @property timestampMillis Epoch timestamp in milliseconds when the removal occurred.
  */
 data class AdminRatingRemovalLog(
     val id: String = "",
@@ -404,7 +485,7 @@ enum class MessageDeliveryStatus {
 
 /**
  * Represents a direct message sent between a campsite owner and an entrant with a reservation.
- * 
+ *
  * @property id Unique identifier for the message.
  * @property ownerId Device ID of the campsite owner.
  * @property ownerName Display name of the campsite owner.
@@ -435,7 +516,7 @@ data class OwnerEntrantMessage(
 
 /**
  * Represents an audit record of an administrator accessing communication logs.
- * 
+ *
  * @property id Unique identifier for the audit record.
  * @property adminId Device ID of the administrator.
  * @property adminName Display name of the administrator.
