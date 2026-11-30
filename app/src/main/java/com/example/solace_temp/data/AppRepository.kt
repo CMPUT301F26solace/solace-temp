@@ -11,6 +11,7 @@ package com.example.solace_temp.data
 
 import android.net.Uri
 import com.example.solace_temp.models.*
+import com.example.solace_temp.ui.screens.isCampsiteAvailableForLottery
 import com.example.solace_temp.validation.WaitingListException
 import com.example.solace_temp.validation.WaitingListRules
 import com.example.solace_temp.validation.WaitlistNotificationRules
@@ -322,6 +323,76 @@ interface AppRepository {
      * @return The newly created [Lottery].
      */
     fun createLottery(lottery: Lottery): Lottery
+
+    /**
+     * Creates a new lottery and reports completion asynchronously when persisted.
+     * @param lottery The [Lottery] configuration to create.
+     * @param onResult Receives the created [Lottery] or a persistence error.
+     */
+    fun createLottery(
+        lottery: Lottery,
+        onResult: (Result<Lottery>) -> Unit
+    ) {
+        val result = runCatching { createLottery(lottery) }
+        onResult(result)
+    }
+
+    /**
+     * Invites other campsite owners to collaborate on an existing lottery by adding their campsites.
+     *
+     * @param lotteryId The unique ID of the lottery.
+     * @param targetOwnerIds Device IDs of [UserRole.CAMPSITE_OWNER] profiles to invite.
+     * @param onResult Callback reporting success or validation/persistence failure.
+     */
+    fun inviteOwnersToLottery(
+        lotteryId: String,
+        targetOwnerIds: List<String>,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        onResult(
+            Result.failure(
+                UnsupportedOperationException("Co-owner invitations are not supported by this repository.")
+            )
+        )
+    }
+
+    /**
+     * Accepts or declines a joint lottery invitation as the current campsite owner.
+     *
+     * @param lotteryId The unique ID of the lottery.
+     * @param accept True to join with [selectedCampsiteIds], false to decline.
+     * @param selectedCampsiteIds Campsite IDs owned by the current user to add on acceptance.
+     * @param onResult Callback reporting success or validation/persistence failure.
+     */
+    fun respondToLotteryInvite(
+        lotteryId: String,
+        accept: Boolean,
+        selectedCampsiteIds: List<String> = emptyList(),
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        onResult(
+            Result.failure(
+                UnsupportedOperationException("Responding to co-owner invitations is not supported by this repository.")
+            )
+        )
+    }
+
+    /**
+     * Removes the current co-owner and their campsites from a joint lottery before draw/close.
+     *
+     * @param lotteryId The unique ID of the joint lottery.
+     * @param onResult Callback reporting success or validation/persistence failure.
+     */
+    fun leaveJointLottery(
+        lotteryId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        onResult(
+            Result.failure(
+                UnsupportedOperationException("Leaving joint lotteries is not supported by this repository.")
+            )
+        )
+    }
 
     /**
      * Updates an existing lottery configuration in the repository.
@@ -1129,9 +1200,18 @@ object MockAppRepository : AppRepository {
         _currentProfile.update { it.copy(role = newRole) }
     }
 
-    /** Updates the mock user profile. */
+    /** Updates the mock user profile and keeps the mock profile directory synchronized. */
     override fun updateProfile(profile: Profile) {
         _currentProfile.value = profile
+        if (profile.deviceId.isNotBlank()) {
+            _profiles.update { list ->
+                if (list.any { it.deviceId == profile.deviceId }) {
+                    list.map { if (it.deviceId == profile.deviceId) profile else it }
+                } else {
+                    list + profile
+                }
+            }
+        }
     }
 
     /** Creates a new mock campsite and appends it to the mock state list. */
@@ -1164,16 +1244,238 @@ object MockAppRepository : AppRepository {
     /** Creates a new mock lottery and appends it to the mock state list. */
     override fun createLottery(lottery: Lottery): Lottery {
         val newId = if (lottery.id.isBlank()) "lot-${UUID.randomUUID().toString().take(6)}" else lottery.id
-        val newLottery = lottery.copy(id = newId)
+        val owner = lottery.ownerId
+        val cleanCoOwners = lottery.coOwnerIds.filter { it.isNotBlank() && it != owner }.distinct()
+        val cleanInvited = lottery.invitedOwnerIds
+            .filter { it.isNotBlank() && it != owner && it !in cleanCoOwners }
+            .distinct()
+        val newLottery = lottery.copy(
+            id = newId,
+            campsiteIds = lottery.campsiteIds.filter { it.isNotBlank() }.distinct(),
+            coOwnerIds = cleanCoOwners,
+            invitedOwnerIds = cleanInvited
+        )
         _lotteries.update { it + newLottery }
         return newLottery
     }
 
-    /** Updates an existing mock lottery in the mock state list. */
+    /** Updates an existing mock lottery in the mock state list while preserving co-owner state. */
     override fun updateLottery(lottery: Lottery) {
         _lotteries.update { list ->
-            list.map { if (it.id == lottery.id) lottery else it }
+            list.map { existing ->
+                if (existing.id == lottery.id) {
+                    val cleanCoOwners = lottery.coOwnerIds
+                        .filter { it.isNotBlank() && it != lottery.ownerId }
+                        .distinct()
+                    val cleanInvited = lottery.invitedOwnerIds
+                        .filter { it.isNotBlank() && it != lottery.ownerId && it !in cleanCoOwners }
+                        .distinct()
+                    val partnerSiteIds = _campsites.value
+                        .filter { it.id in existing.campsiteIds && it.ownerId in cleanCoOwners }
+                        .map { it.id }
+                    lottery.copy(
+                        campsiteIds = (lottery.campsiteIds + partnerSiteIds).filter { it.isNotBlank() }.distinct(),
+                        coOwnerIds = cleanCoOwners,
+                        invitedOwnerIds = cleanInvited
+                    )
+                } else {
+                    existing
+                }
+            }
         }
+    }
+
+    /** Invites other campsite owners to join an existing mock lottery and notifies them. */
+    override fun inviteOwnersToLottery(
+        lotteryId: String,
+        targetOwnerIds: List<String>,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val lottery = _lotteries.value.find { it.id == lotteryId }
+        if (lottery == null) {
+            onResult(Result.failure(NoSuchElementException("Lottery not found.")))
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (lottery.isDrawn || (lottery.registrationEndMillis != null && lottery.registrationEndMillis <= now)) {
+            onResult(Result.failure(IllegalStateException("Cannot invite co-owners after registration closes or draw completes.")))
+            return
+        }
+        val cleanTargets = targetOwnerIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanTargets.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("Select at least one campsite owner to invite.")))
+            return
+        }
+        val profilesById = _profiles.value.associateBy { it.deviceId }
+        for (targetId in cleanTargets) {
+            val targetProfile = profilesById[targetId]
+            if (targetProfile == null || targetProfile.role != UserRole.CAMPSITE_OWNER) {
+                onResult(Result.failure(IllegalArgumentException("Target owner $targetId does not have an active campsite owner profile.")))
+                return
+            }
+            if (targetId == lottery.ownerId || targetId in lottery.coOwnerIds) {
+                onResult(Result.failure(IllegalArgumentException("Owner $targetId is already participating in this lottery.")))
+                return
+            }
+        }
+
+        val newlyInvited = cleanTargets.filter { it !in lottery.invitedOwnerIds }
+        _lotteries.update { list ->
+            list.map {
+                if (it.id == lotteryId) {
+                    it.copy(invitedOwnerIds = (it.invitedOwnerIds + cleanTargets).distinct())
+                } else {
+                    it
+                }
+            }
+        }
+
+        if (newlyInvited.isNotEmpty()) {
+            val formattedTime = SimpleDateFormat("MMM dd, yyyy · h:mm a", Locale.getDefault())
+                .format(Date(now))
+            val primaryCampsiteId = lottery.campsiteIds.firstOrNull().orEmpty()
+            val inviteNotifications = newlyInvited.map { targetId ->
+                AppNotification(
+                    id = "notif-coowner-${lottery.id}-$targetId",
+                    recipientId = targetId,
+                    senderId = lottery.ownerId,
+                    campsiteId = primaryCampsiteId,
+                    title = "Joint Lottery Invitation",
+                    message = "${lottery.name} · You've been invited to collaborate (${lottery.registrationStart} to ${lottery.registrationEnd}).",
+                    timestamp = formattedTime,
+                    isLotteryWin = false,
+                    isSeen = false
+                )
+            }
+            val newIds = inviteNotifications.map { it.id }.toSet()
+            _notifications.update { list -> inviteNotifications + list.filterNot { it.id in newIds } }
+        }
+
+        onResult(Result.success(Unit))
+    }
+
+    /** Accepts or declines a pending joint lottery invitation for the current mock owner. */
+    override fun respondToLotteryInvite(
+        lotteryId: String,
+        accept: Boolean,
+        selectedCampsiteIds: List<String>,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val currentUserId = _currentProfile.value.deviceId
+        val lottery = _lotteries.value.find { it.id == lotteryId }
+        if (currentUserId.isBlank() || lottery == null) {
+            onResult(Result.failure(NoSuchElementException("Lottery not found.")))
+            return
+        }
+        if (currentUserId !in lottery.invitedOwnerIds) {
+            onResult(Result.failure(IllegalStateException("You do not have a pending invitation for this lottery.")))
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (lottery.isDrawn || (lottery.registrationEndMillis != null && lottery.registrationEndMillis <= now)) {
+            onResult(Result.failure(IllegalStateException("This lottery is no longer accepting co-owner responses.")))
+            return
+        }
+
+        val notifId = "notif-coowner-${lottery.id}-$currentUserId"
+        if (!accept) {
+            _lotteries.update { list ->
+                list.map {
+                    if (it.id == lotteryId) {
+                        it.copy(invitedOwnerIds = it.invitedOwnerIds.filterNot { id -> id == currentUserId })
+                    } else {
+                        it
+                    }
+                }
+            }
+            _notifications.update { list -> list.filterNot { it.id == notifId } }
+            onResult(Result.success(Unit))
+            return
+        }
+
+        val cleanSiteIds = selectedCampsiteIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanSiteIds.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("Select at least one of your available campsites to join.")))
+            return
+        }
+
+        val campsitesById = _campsites.value.associateBy { it.id }
+        val otherLotteries = _lotteries.value.filter { it.id != lotteryId }
+        for (siteId in cleanSiteIds) {
+            val site = campsitesById[siteId]
+            if (site == null) {
+                onResult(Result.failure(NoSuchElementException("Selected campsite could not be found.")))
+                return
+            }
+            if (site.ownerId != currentUserId) {
+                onResult(Result.failure(SecurityException("You can only add campsites that you own.")))
+                return
+            }
+            if (!isCampsiteAvailableForLottery(site, otherLotteries)) {
+                onResult(Result.failure(IllegalStateException("${site.name} is already part of an ongoing lottery.")))
+                return
+            }
+        }
+
+        _lotteries.update { list ->
+            list.map {
+                if (it.id == lotteryId) {
+                    it.copy(
+                        invitedOwnerIds = it.invitedOwnerIds.filterNot { id -> id == currentUserId },
+                        coOwnerIds = (it.coOwnerIds + currentUserId).distinct(),
+                        campsiteIds = (it.campsiteIds + cleanSiteIds).distinct()
+                    )
+                } else {
+                    it
+                }
+            }
+        }
+        _notifications.update { list -> list.filterNot { it.id == notifId } }
+        onResult(Result.success(Unit))
+    }
+
+    /** Removes the current co-owner and their campsites from a mock joint lottery. */
+    override fun leaveJointLottery(
+        lotteryId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val currentUserId = _currentProfile.value.deviceId
+        val lottery = _lotteries.value.find { it.id == lotteryId }
+        if (currentUserId.isBlank() || lottery == null) {
+            onResult(Result.failure(NoSuchElementException("Lottery not found.")))
+            return
+        }
+        if (currentUserId !in lottery.coOwnerIds) {
+            onResult(Result.failure(IllegalStateException("Only participating co-owners can leave a joint lottery.")))
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (lottery.isDrawn || (lottery.registrationEndMillis != null && lottery.registrationEndMillis <= now)) {
+            onResult(Result.failure(IllegalStateException("Cannot leave a joint lottery after registration closes or draw completes.")))
+            return
+        }
+        val mySiteIds = _campsites.value
+            .filter { it.ownerId == currentUserId }
+            .map { it.id }
+            .toSet()
+        val remainingSites = lottery.campsiteIds.filterNot { it in mySiteIds }
+        if (remainingSites.isEmpty()) {
+            onResult(Result.failure(IllegalStateException("Cannot leave because at least one campsite must remain in the lottery.")))
+            return
+        }
+        _lotteries.update { list ->
+            list.map {
+                if (it.id == lotteryId) {
+                    it.copy(
+                        coOwnerIds = it.coOwnerIds.filterNot { id -> id == currentUserId },
+                        campsiteIds = remainingSites
+                    )
+                } else {
+                    it
+                }
+            }
+        }
+        onResult(Result.success(Unit))
     }
 
     /** Joins after checking [WaitingListRules] and reports the result. */

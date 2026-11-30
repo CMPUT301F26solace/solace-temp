@@ -82,7 +82,8 @@ internal fun bookingValidationError(
         !agreedToRules ->
             "You must agree to the campsite rules and policy before confirming your booking."
         nights.isEmpty() -> "Choose a valid check-in and check-out date (up to 60 nights)."
-        campsite.id !in lottery.campsiteIds || campsite.ownerId != lottery.ownerId ->
+        campsite.id !in lottery.campsiteIds ||
+            (campsite.ownerId != lottery.ownerId && campsite.ownerId !in lottery.coOwnerIds) ->
             "This campsite is not part of the selected lottery."
         entrantId !in lottery.invitedWinnerIds ->
             "Only entrants selected in the lottery can confirm a reservation."
@@ -94,10 +95,10 @@ internal fun bookingValidationError(
         campsite.availableDates.isNotEmpty() && nights.any { it !in campsite.availableDates } ->
             "One or more selected nights are unavailable."
         reservations.any { booking ->
-            booking.campsiteId == campsite.id &&
+            booking.campsiteId in lottery.campsiteIds &&
                 booking.status == ReservationStatus.ACTIVE &&
                 booking.entrantId == entrantId
-        } -> "You already have a confirmed reservation for this campsite."
+        } -> "You already have a confirmed reservation for this lottery."
         reservations.any { booking ->
             booking.campsiteId == campsite.id &&
                 booking.status == ReservationStatus.ACTIVE &&

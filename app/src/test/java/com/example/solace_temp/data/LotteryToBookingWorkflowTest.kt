@@ -520,4 +520,210 @@ class LotteryToBookingWorkflowTest {
             campsiteId?.let { repo.removeCampsiteAsAdmin(it) }
         }
     }
+
+    @Test
+    fun jointLotteryInviteAcceptBookAttributesReservationToCampsiteOwner() {
+        val repo = MockAppRepository
+        val originalProfile = repo.currentProfile.value
+        val suffix = UUID.randomUUID().toString().take(8)
+        val leadOwnerId = originalProfile.deviceId
+        val coOwnerId = "co-owner-$suffix"
+        val winnerId = "joint-winner-$suffix"
+        val day = 86_400_000L
+        val now = System.currentTimeMillis()
+        val checkIn = (now / day) * day + 35 * day
+        val checkOut = checkIn + 2 * day
+        var leadSiteId: String? = null
+        var coSiteId: String? = null
+
+        try {
+            // Register co-owner profile and both owners' campsites
+            repo.updateProfile(
+                originalProfile.copy(
+                    deviceId = coOwnerId,
+                    name = "Co-Owner Sam",
+                    role = UserRole.CAMPSITE_OWNER,
+                    isAdmin = false
+                )
+            )
+            val coSite = repo.createCampsite(
+                Campsite(
+                    ownerId = coOwnerId,
+                    name = "Co-Owner Ridge",
+                    bookingStartDateMillis = checkIn,
+                    bookingEndDateMillis = checkOut + 2 * day
+                )
+            )
+            coSiteId = coSite.id
+
+            repo.updateProfile(originalProfile.copy(role = UserRole.CAMPSITE_OWNER))
+            val leadSite = repo.createCampsite(
+                Campsite(
+                    ownerId = leadOwnerId,
+                    name = "Lead Pine Site",
+                    bookingStartDateMillis = checkIn,
+                    bookingEndDateMillis = checkOut + 2 * day
+                )
+            )
+            leadSiteId = leadSite.id
+
+            val lottery = repo.createLottery(
+                Lottery(
+                    name = "Joint Mountain Draw",
+                    ownerId = leadOwnerId,
+                    campsiteIds = listOf(leadSite.id),
+                    registrationStartMillis = now - 60_000L,
+                    registrationEndMillis = now + 5 * day,
+                    bookingStartMillis = checkIn - day,
+                    bookingEndMillis = checkOut + 3 * day,
+                    maxWinners = 2
+                )
+            )
+
+            // Lead owner invites co-owner
+            var inviteResult: Result<Unit>? = null
+            repo.inviteOwnersToLottery(lottery.id, listOf(coOwnerId)) { inviteResult = it }
+            assertTrue(inviteResult?.isSuccess == true)
+
+            val afterInvite = repo.lotteries.value.single { it.id == lottery.id }
+            assertEquals(listOf(coOwnerId), afterInvite.invitedOwnerIds)
+            assertTrue(
+                repo.notifications.value.any {
+                    it.recipientId == coOwnerId && it.title == "Joint Lottery Invitation"
+                }
+            )
+
+            // Co-owner accepts and adds their campsite
+            repo.updateProfile(
+                originalProfile.copy(
+                    deviceId = coOwnerId,
+                    name = "Co-Owner Sam",
+                    role = UserRole.CAMPSITE_OWNER
+                )
+            )
+            var acceptResult: Result<Unit>? = null
+            repo.respondToLotteryInvite(
+                lotteryId = lottery.id,
+                accept = true,
+                selectedCampsiteIds = listOf(coSite.id)
+            ) { acceptResult = it }
+            assertTrue(acceptResult?.isSuccess == true)
+
+            val afterAccept = repo.lotteries.value.single { it.id == lottery.id }
+            assertFalse(coOwnerId in afterAccept.invitedOwnerIds)
+            assertTrue(coOwnerId in afterAccept.coOwnerIds)
+            assertEquals(setOf(leadSite.id, coSite.id), afterAccept.campsiteIds.toSet())
+            assertTrue(afterAccept.isManagedBy(leadOwnerId))
+            assertTrue(afterAccept.isManagedBy(coOwnerId))
+
+            // Entrant joins waitlist and wins draw
+            repo.updateProfile(originalProfile.copy(deviceId = winnerId, role = UserRole.ENTRANT))
+            var joinErr: String? = "Not set"
+            repo.joinWaitingList(lottery.id, winnerId, com.example.solace_temp.data.WaitingListErrorCallback { joinErr = it })
+            assertNull(joinErr)
+
+            repo.updateProfile(originalProfile.copy(role = UserRole.CAMPSITE_OWNER))
+            repo.drawLotteryWinners(lottery.id)
+
+            // Winner books the co-owner's campsite
+            repo.updateProfile(originalProfile.copy(deviceId = winnerId, role = UserRole.ENTRANT))
+            var bookErr: String? = "Not set"
+            repo.confirmBooking(coSite.id, lottery.id, checkIn, checkOut) { bookErr = it }
+            assertNull(bookErr)
+
+            val savedReservation = repo.reservations.value.single {
+                it.campsiteId == coSite.id && it.entrantId == winnerId
+            }
+            // Reservation ownerId must match the booked campsite's owner, NOT the lead lottery owner
+            assertEquals(coOwnerId, savedReservation.ownerId)
+            assertTrue(savedReservation.ownerId != leadOwnerId)
+
+            val coOwnerBookings = activeOwnerReservations(
+                coOwnerId,
+                repo.campsites.value,
+                repo.reservations.value
+            )
+            assertTrue(coOwnerBookings.any { it.id == savedReservation.id })
+        } finally {
+            repo.updateProfile(originalProfile.copy(role = UserRole.ADMIN, isAdmin = true))
+            leadSiteId?.let { repo.removeCampsiteAsAdmin(it) }
+            coSiteId?.let { repo.removeCampsiteAsAdmin(it) }
+            repo.updateProfile(originalProfile)
+        }
+    }
+
+    @Test
+    fun jointLotteryDeclineAndLeaveRemoveOwnerAndCampsitesCleanly() {
+        val repo = MockAppRepository
+        val originalProfile = repo.currentProfile.value
+        val suffix = UUID.randomUUID().toString().take(8)
+        val leadOwnerId = originalProfile.deviceId
+        val coOwnerA = "co-owner-a-$suffix"
+        val coOwnerB = "co-owner-b-$suffix"
+        val day = 86_400_000L
+        val now = System.currentTimeMillis()
+        var leadSiteId: String? = null
+        var coSiteIdA: String? = null
+
+        try {
+            repo.updateProfile(originalProfile.copy(deviceId = coOwnerA, role = UserRole.CAMPSITE_OWNER))
+            val coSiteA = repo.createCampsite(Campsite(ownerId = coOwnerA, name = "Co Site A"))
+            coSiteIdA = coSiteA.id
+
+            repo.updateProfile(originalProfile.copy(deviceId = coOwnerB, role = UserRole.CAMPSITE_OWNER))
+            repo.updateProfile(originalProfile.copy(role = UserRole.CAMPSITE_OWNER))
+            val leadSite = repo.createCampsite(Campsite(ownerId = leadOwnerId, name = "Lead Site"))
+            leadSiteId = leadSite.id
+
+            val lottery = repo.createLottery(
+                Lottery(
+                    name = "Joint Leave & Decline Test",
+                    ownerId = leadOwnerId,
+                    campsiteIds = listOf(leadSite.id),
+                    registrationStartMillis = now - 60_000L,
+                    registrationEndMillis = now + 5 * day,
+                    bookingStartMillis = now + 15 * day,
+                    bookingEndMillis = now + 20 * day,
+                    maxWinners = 2
+                )
+            )
+
+            var inviteRes: Result<Unit>? = null
+            repo.inviteOwnersToLottery(lottery.id, listOf(coOwnerA, coOwnerB)) { inviteRes = it }
+            assertTrue(inviteRes?.isSuccess == true)
+
+            // coOwnerB declines
+            repo.updateProfile(originalProfile.copy(deviceId = coOwnerB, role = UserRole.CAMPSITE_OWNER))
+            var declineRes: Result<Unit>? = null
+            repo.respondToLotteryInvite(lottery.id, accept = false) { declineRes = it }
+            assertTrue(declineRes?.isSuccess == true)
+
+            val afterDecline = repo.lotteries.value.single { it.id == lottery.id }
+            assertFalse(coOwnerB in afterDecline.invitedOwnerIds)
+            assertFalse(coOwnerB in afterDecline.coOwnerIds)
+            assertEquals(listOf(leadSite.id), afterDecline.campsiteIds)
+
+            // coOwnerA accepts, then leaves before registration closes
+            repo.updateProfile(originalProfile.copy(deviceId = coOwnerA, role = UserRole.CAMPSITE_OWNER))
+            var acceptRes: Result<Unit>? = null
+            repo.respondToLotteryInvite(lottery.id, accept = true, selectedCampsiteIds = listOf(coSiteA.id)) {
+                acceptRes = it
+            }
+            assertTrue(acceptRes?.isSuccess == true)
+            assertTrue(coSiteA.id in repo.lotteries.value.single { it.id == lottery.id }.campsiteIds)
+
+            var leaveRes: Result<Unit>? = null
+            repo.leaveJointLottery(lottery.id) { leaveRes = it }
+            assertTrue(leaveRes?.isSuccess == true)
+
+            val afterLeave = repo.lotteries.value.single { it.id == lottery.id }
+            assertFalse(coOwnerA in afterLeave.coOwnerIds)
+            assertEquals(listOf(leadSite.id), afterLeave.campsiteIds)
+        } finally {
+            repo.updateProfile(originalProfile.copy(role = UserRole.ADMIN, isAdmin = true))
+            leadSiteId?.let { repo.removeCampsiteAsAdmin(it) }
+            coSiteIdA?.let { repo.removeCampsiteAsAdmin(it) }
+            repo.updateProfile(originalProfile)
+        }
+    }
 }

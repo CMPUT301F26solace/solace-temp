@@ -111,8 +111,10 @@ fun EntrantLotteryPlaceholderScreen(
     val lotteries by repository.lotteries.collectAsState()
     val campsites by repository.campsites.collectAsState()
     val profile by repository.currentProfile.collectAsState()
+    val profiles by repository.profiles.collectAsState()
     val reservations by repository.reservations.collectAsState()
     val lottery = lotteries.find { it.id == lotteryId }
+    val profilesById = remember(profiles) { profiles.associateBy { it.deviceId } }
 
     val entrantId = profile.deviceId
     val isWinner = entrantId in (lottery?.invitedWinnerIds ?: emptyList())
@@ -263,6 +265,27 @@ fun EntrantLotteryPlaceholderScreen(
                         }
 
                         Text("📍 $campsiteNames", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (associatedCampsites.size > 1 || lottery.coOwnerIds.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (lottery.coOwnerIds.isNotEmpty()) {
+                                    Text(
+                                        text = "Joint Lottery · ${lottery.allOwnerIds().size} Participating Owners",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = StatusActiveGreen
+                                    )
+                                }
+                                associatedCampsites.forEach { site ->
+                                    val ownerName = profilesById[site.ownerId]?.name?.ifBlank { null }
+                                        ?: site.ownerId
+                                    Text(
+                                        text = "• ${site.name} (Host: $ownerName)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                         HorizontalDivider(Modifier.padding(vertical = 4.dp))
                         Text(
                             "Registration Window: ${lottery.registrationStart} to ${lottery.registrationEnd}",
@@ -401,6 +424,14 @@ fun EntrantLotteryPlaceholderScreen(
                                             fontWeight = FontWeight.Bold,
                                             color = StatusActiveGreen
                                         )
+                                        if (activeBooking.campsiteName.isNotBlank()) {
+                                            Text(
+                                                text = "Campsite: ${activeBooking.campsiteName}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = Neutral900
+                                            )
+                                        }
                                         TabularText(
                                             text = "Booked Nights: ${activeBooking.bookedDates.joinToString(", ")}",
                                             style = MaterialTheme.typography.bodySmall,
@@ -408,50 +439,60 @@ fun EntrantLotteryPlaceholderScreen(
                                         )
                                     }
                                 }
-                            }
-                            if (associatedCampsites.size > 1) {
-                                Text(
-                                    text = "Choose Campsite:",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = Neutral900
-                                )
-                                associatedCampsites.forEach { site ->
-                                    val isSelected = site.id == selectedCampsite?.id
-                                    OutlinedButton(
-                                        onClick = { selectedCampsiteId = site.id },
-                                        modifier = Modifier.fillMaxWidth(),
-                                        shape = RoundedCornerShape(SolaceTokens.RadiusMD),
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            containerColor = if (isSelected) StatusActiveBg else CardSurface,
-                                            contentColor = Neutral900
-                                        )
-                                    ) {
-                                        Text(
-                                            text = if (isSelected) "✓ ${site.name}" else site.name,
-                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                                        )
+                            } else {
+                                if (associatedCampsites.size > 1) {
+                                    Text(
+                                        text = "Choose Campsite:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Neutral900
+                                    )
+                                    associatedCampsites.forEach { site ->
+                                        val isSelected = site.id == selectedCampsite?.id
+                                        val ownerName = profilesById[site.ownerId]?.name?.ifBlank { null }
+                                            ?: site.ownerId
+                                        OutlinedButton(
+                                            onClick = { selectedCampsiteId = site.id },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("choose_campsite_${site.id}"),
+                                            shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                containerColor = if (isSelected) StatusActiveBg else CardSurface,
+                                                contentColor = Neutral900
+                                            )
+                                        ) {
+                                            val label = if (lottery.coOwnerIds.isNotEmpty()) {
+                                                "${site.name} · Host: $ownerName"
+                                            } else {
+                                                site.name
+                                            }
+                                            Text(
+                                                text = if (isSelected) "✓ $label" else label,
+                                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        }
                                     }
                                 }
-                            }
 
-                            Button(
-                                onClick = {
-                                    agreedToRules = false
-                                    dateSelectionError = null
-                                    pendingCheckInMillis = null
-                                    pendingCheckOutMillis = null
-                                    showRulesConfirmationDialog = false
-                                    showBookingDialog = true
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(SolaceTokens.RadiusMD),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = SolaceRed,
-                                    contentColor = Color.White
-                                )
-                            ) {
-                                Text("Select Dates & Book", style = MaterialTheme.typography.labelLarge)
+                                Button(
+                                    onClick = {
+                                        agreedToRules = false
+                                        dateSelectionError = null
+                                        pendingCheckInMillis = null
+                                        pendingCheckOutMillis = null
+                                        showRulesConfirmationDialog = false
+                                        showBookingDialog = true
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SolaceRed,
+                                        contentColor = Color.White
+                                    )
+                                ) {
+                                    Text("Select Dates & Book", style = MaterialTheme.typography.labelLarge)
+                                }
                             }
 
                             if (bookingFeedback.isNotBlank()) {
