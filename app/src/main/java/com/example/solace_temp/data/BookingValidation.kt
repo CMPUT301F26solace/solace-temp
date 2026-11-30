@@ -95,10 +95,10 @@ internal fun bookingValidationError(
         campsite.availableDates.isNotEmpty() && nights.any { it !in campsite.availableDates } ->
             "One or more selected nights are unavailable."
         reservations.any { booking ->
-            booking.campsiteId == campsite.id &&
+            booking.campsiteId in lottery.campsiteIds &&
                 booking.status == ReservationStatus.ACTIVE &&
                 booking.entrantId == entrantId
-        } -> "You already have a confirmed reservation for this campsite."
+        } -> "You already have a confirmed reservation for this lottery."
         reservations.any { booking ->
             booking.campsiteId == campsite.id &&
                 booking.status == ReservationStatus.ACTIVE &&

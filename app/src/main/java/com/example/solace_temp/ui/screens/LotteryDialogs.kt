@@ -343,14 +343,14 @@ fun EditLotteryDialog(
     val campsites by repository.campsites.collectAsState()
     val lotteries by repository.lotteries.collectAsState()
 
-    var lotteryName by remember(lottery) { mutableStateOf(lottery.name) }
-    var selectedCampsiteIds by remember(lottery) { mutableStateOf(lottery.campsiteIds) }
-    var maxWinnersText by remember(lottery) { mutableStateOf(lottery.maxWinners.toString()) }
-    var waitlistCapacityText by remember(lottery) { mutableStateOf(lottery.waitlistCapacity?.toString() ?: "") }
-    var regStartMillis by remember(lottery) { mutableStateOf(lottery.registrationStartMillis) }
-    var regEndMillis by remember(lottery) { mutableStateOf(lottery.registrationEndMillis) }
-    var bookingStartMillis by remember(lottery) { mutableStateOf(lottery.bookingStartMillis) }
-    var bookingEndMillis by remember(lottery) { mutableStateOf(lottery.bookingEndMillis) }
+    var lotteryName by remember(lottery.id) { mutableStateOf(lottery.name) }
+    var selectedCampsiteIds by remember(lottery.id) { mutableStateOf(lottery.campsiteIds) }
+    var maxWinnersText by remember(lottery.id) { mutableStateOf(lottery.maxWinners.toString()) }
+    var waitlistCapacityText by remember(lottery.id) { mutableStateOf(lottery.waitlistCapacity?.toString() ?: "") }
+    var regStartMillis by remember(lottery.id) { mutableStateOf(lottery.registrationStartMillis) }
+    var regEndMillis by remember(lottery.id) { mutableStateOf(lottery.registrationEndMillis) }
+    var bookingStartMillis by remember(lottery.id) { mutableStateOf(lottery.bookingStartMillis) }
+    var bookingEndMillis by remember(lottery.id) { mutableStateOf(lottery.bookingEndMillis) }
     var ownerSearchQuery by remember(lottery.id) { mutableStateOf("") }
     var selectedInviteOwnerIds by remember(lottery.id) { mutableStateOf<List<String>>(emptyList()) }
 
@@ -623,7 +623,7 @@ fun EditLotteryDialog(
                                         checked = isSelected,
                                         onToggle = {
                                             selectedCampsiteIds = if (isSelected) {
-                                                if (effectiveSelectedIds.size > 1) {
+                                                if ((effectiveSelectedIds - partnerCampsiteIds.toSet()).size > 1) {
                                                     effectiveSelectedIds - site.id
                                                 } else {
                                                     effectiveSelectedIds
@@ -1001,7 +1001,7 @@ fun CreateLotteryDialog(
         (profile.deviceId.isNotBlank() && it.ownerId == profile.deviceId) || it.ownerId == campsite.ownerId
     }.ifEmpty { listOf(campsite) }
     val availableOwnerCampsites = ownerCampsites.filter { isCampsiteAvailableForLottery(it, lotteries) }
-    var selectedCampsiteIds by remember(availableOwnerCampsites) {
+    var selectedCampsiteIds by remember(campsite.id) {
         mutableStateOf(
             if (availableOwnerCampsites.any { it.id == campsite.id }) {
                 listOf(campsite.id)
@@ -1010,7 +1010,9 @@ fun CreateLotteryDialog(
             }
         )
     }
-    val activeCampsites = availableOwnerCampsites.filter { selectedCampsiteIds.contains(it.id) }
+    var createdLotteryId by remember(campsite.id) { mutableStateOf<String?>(null) }
+    val activeCampsites = (if (createdLotteryId != null) ownerCampsites else availableOwnerCampsites)
+        .filter { selectedCampsiteIds.contains(it.id) }
     val totalMaxGuests = activeCampsites.sumOf { it.maxOccupancy }
 
     val fieldShape = RoundedCornerShape(SolaceTokens.RadiusMD)
@@ -1303,6 +1305,30 @@ fun CreateLotteryDialog(
                     Spacer(Modifier.width(SolaceTokens.SpaceSM))
                     Button(
                         onClick = {
+                            val existingCreatedId = createdLotteryId
+                            if (existingCreatedId != null) {
+                                feedbackIsError = false
+                                if (selectedInviteOwnerIds.isNotEmpty()) {
+                                    repository.inviteOwnersToLottery(
+                                        existingCreatedId,
+                                        selectedInviteOwnerIds
+                                    ) { inviteResult ->
+                                        inviteResult.fold(
+                                            onSuccess = {
+                                                onSuccess("Lottery registration period and co-owner invites saved successfully!")
+                                            },
+                                            onFailure = { err ->
+                                                feedbackIsError = true
+                                                feedbackMsg = "Lottery created, but inviting co-owners failed: ${err.message}"
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    onSuccess("Lottery registration period and winners saved successfully!")
+                                }
+                                return@Button
+                            }
+
                             val hasActive = selectedCampsiteIds.isEmpty() || selectedCampsiteIds.any { selectedId ->
                                 val site = campsites.find { it.id == selectedId } ?: Campsite(id = selectedId)
                                 !isCampsiteAvailableForLottery(site, lotteries)
@@ -1381,6 +1407,7 @@ fun CreateLotteryDialog(
                                     repository.createLottery(draftLottery) { createResult ->
                                         createResult.fold(
                                             onSuccess = { created ->
+                                                createdLotteryId = created.id
                                                 if (selectedInviteOwnerIds.isNotEmpty()) {
                                                     repository.inviteOwnersToLottery(
                                                         created.id,

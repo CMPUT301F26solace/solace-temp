@@ -173,4 +173,57 @@ class BookingValidationTest {
             )
         )
     }
+
+    @Test fun rejectsBookingSecondCampsiteInSameJointLotteryWhenActiveReservationExists() {
+        val coCampsite = Campsite(id = "co-camp", ownerId = "co-owner")
+        val jointLottery = lottery.copy(
+            coOwnerIds = listOf("co-owner"),
+            campsiteIds = listOf("camp", "co-camp")
+        )
+        val existingReservation = Reservation(
+            id = "res-1",
+            campsiteId = "camp",
+            entrantId = "winner",
+            bookedDates = listOf("2027-05-07"),
+            status = ReservationStatus.ACTIVE
+        )
+
+        assertEquals(
+            "You already have a confirmed reservation for this lottery.",
+            bookingValidationError(
+                campsite = coCampsite,
+                lottery = jointLottery,
+                entrantId = "winner",
+                checkInMillis = date("2027-05-10"),
+                checkOutMillis = date("2027-05-12"),
+                reservations = listOf(existingReservation)
+            )
+        )
+    }
+
+    @Test fun allowsBookingSecondCampsiteInJointLotteryIfPriorReservationCancelled() {
+        val coCampsite = Campsite(id = "co-camp", ownerId = "co-owner")
+        val jointLottery = lottery.copy(
+            coOwnerIds = listOf("co-owner"),
+            campsiteIds = listOf("camp", "co-camp")
+        )
+        val cancelledReservation = Reservation(
+            id = "res-cancelled",
+            campsiteId = "camp",
+            entrantId = "winner",
+            bookedDates = listOf("2027-05-07"),
+            status = ReservationStatus.CANCELLED
+        )
+
+        assertNull(
+            bookingValidationError(
+                campsite = coCampsite,
+                lottery = jointLottery,
+                entrantId = "winner",
+                checkInMillis = date("2027-05-10"),
+                checkOutMillis = date("2027-05-12"),
+                reservations = listOf(cancelledReservation)
+            )
+        )
+    }
 }
