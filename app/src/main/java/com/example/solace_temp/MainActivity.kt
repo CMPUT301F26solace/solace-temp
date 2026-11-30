@@ -455,6 +455,21 @@ fun SolaceCampsiteApp() {
                         onBack = { navController.popBackStack() }
                     )
                 }
+
+                composable(BottomNavItem.ProfileTab.route) {
+                    ProfileAndRoleScreen(
+                        repository = repository,
+                        onNavigateToPolicy = { navController.navigate("policy_and_guidelines") },
+                        onNavigateToReservations = { navController.navigate(AppScreen.EntrantReservations.route) },
+                        onProfileDeleted = {
+                            postedSystemNotificationIds = emptySet()
+                            navController.navigate(BottomNavItem.EntrantHome.route) {
+                                popUpTo(0) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
+                    )
+                }
             }
 
             // Dynamic Floating Greeting Overlay

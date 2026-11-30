@@ -43,7 +43,8 @@ class CampsiteLotteryCreationTest {
                 pricePerNight = 50.0
             )
         ))
-        override val profiles: StateFlow<List<Profile>> = MutableStateFlow(emptyList())
+        val _profiles = MutableStateFlow<List<Profile>>(emptyList())
+        override val profiles: StateFlow<List<Profile>> = _profiles
         override val campsites: StateFlow<List<Campsite>> = _campsites
 
         val _lotteries = MutableStateFlow<List<Lottery>>(emptyList())
@@ -64,6 +65,20 @@ class CampsiteLotteryCreationTest {
             createdLottery = saved
             _lotteries.value = _lotteries.value + saved
             return saved
+        }
+        override fun inviteOwnersToLottery(
+            lotteryId: String,
+            targetOwnerIds: List<String>,
+            onResult: (Result<Unit>) -> Unit
+        ) {
+            _lotteries.value = _lotteries.value.map { lot ->
+                if (lot.id == lotteryId) {
+                    lot.copy(invitedOwnerIds = (lot.invitedOwnerIds + targetOwnerIds).distinct())
+                } else {
+                    lot
+                }
+            }
+            onResult(Result.success(Unit))
         }
         override fun joinWaitingList(lotteryId: String, entrantId: String, onResult: WaitingListErrorCallback) {
             onResult.onResult(null)
@@ -329,5 +344,118 @@ class CampsiteLotteryCreationTest {
 
         // Verify updated in repository state
         assertEquals("New Edited Lottery Name", fakeRepo._lotteries.value.first().name)
+    }
+
+    @Test
+    fun createLotteryDialog_allowsSearchingAndSelectingCoOwnerInvites() {
+        val fakeRepo = LotteryFakeRepository()
+        val campsite = fakeRepo._campsites.value.first()
+        fakeRepo._profiles.value = listOf(
+            Profile(
+                deviceId = "co-owner-2",
+                name = "Taylor Pine",
+                email = "taylor@camp.ca",
+                role = UserRole.CAMPSITE_OWNER
+            ),
+            Profile(
+                deviceId = "co-owner-3",
+                name = "Jordan Cedar",
+                email = "jordan@camp.ca",
+                role = UserRole.CAMPSITE_OWNER
+            )
+        )
+
+        composeTestRule.setContent {
+            CreateLotteryDialog(
+                campsite = campsite,
+                repository = fakeRepo,
+                onDismiss = {},
+                onSuccess = {}
+            )
+        }
+
+        composeTestRule.onNodeWithText("Invite Co-Owners (Optional)")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("coowner_invite_search")
+            .performScrollTo()
+            .performTextInput("Taylor")
+
+        composeTestRule.onNodeWithTag("invite_owner_toggle_co-owner-2")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.onNodeWithTag("invite_owner_toggle_co-owner-3").assertDoesNotExist()
+        composeTestRule.onNodeWithText("1 co-owner(s) selected to invite")
+            .performScrollTo()
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun editLotteryDialog_preservesCoOwnerCampsitesAndInvitesAdditionalOwner() {
+        val fakeRepo = LotteryFakeRepository()
+        val leadSite = Campsite(id = "c1", ownerId = "owner-lottery-test", name = "Lead Camp", maxOccupancy = 4)
+        val partnerSite = Campsite(id = "c2", ownerId = "co-owner-2", name = "Partner Camp", maxOccupancy = 6)
+        fakeRepo._campsites.value = listOf(leadSite, partnerSite)
+        fakeRepo._profiles.value = listOf(
+            Profile(
+                deviceId = "co-owner-2",
+                name = "Taylor Pine",
+                email = "taylor@camp.ca",
+                role = UserRole.CAMPSITE_OWNER
+            ),
+            Profile(
+                deviceId = "co-owner-3",
+                name = "Morgan Spruce",
+                email = "morgan@camp.ca",
+                role = UserRole.CAMPSITE_OWNER
+            )
+        )
+
+        val now = System.currentTimeMillis()
+        val jointLottery = Lottery(
+            id = "joint-lot-edit",
+            name = "Joint Ridge Draw",
+            campsiteIds = listOf("c1", "c2"),
+            ownerId = "owner-lottery-test",
+            coOwnerIds = listOf("co-owner-2"),
+            maxWinners = 8,
+            registrationStartMillis = now + 86400000L,
+            registrationEndMillis = now + 4 * 86400000L,
+            bookingStartMillis = now + 12 * 86400000L,
+            bookingEndMillis = now + 20 * 86400000L
+        )
+        fakeRepo._lotteries.value = listOf(jointLottery)
+
+        composeTestRule.setContent {
+            LotteryDetailsScreen(
+                lotteryId = "joint-lot-edit",
+                repository = fakeRepo,
+                onBack = {},
+                onSelectCampsite = {},
+                onViewWaitlist = {}
+            )
+        }
+
+        composeTestRule.onNodeWithText("Edit Lottery").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Co-Owner Campsites (Preserved):")
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("Total Max Guest Capacity: 10")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("invite_owner_toggle_co-owner-3")
+            .performScrollTo()
+            .performClick()
+
+        composeTestRule.onNodeWithText("Save Changes").performClick()
+        composeTestRule.onNodeWithText("Lottery Updated").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Done").performClick()
+
+        val updated = fakeRepo._lotteries.value.single { it.id == "joint-lot-edit" }
+        assertEquals(listOf("c1", "c2"), updated.campsiteIds)
+        assertEquals(listOf("co-owner-2"), updated.coOwnerIds)
+        assertEquals(listOf("co-owner-3"), updated.invitedOwnerIds)
     }
 }

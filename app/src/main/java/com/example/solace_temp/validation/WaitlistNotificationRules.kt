@@ -57,7 +57,7 @@ object WaitlistNotificationRules {
         message: String,
         recipients: List<String>
     ): String? = when {
-        lottery.ownerId != senderId -> "Only the lottery owner can notify its waitlist."
+        !lottery.isManagedBy(senderId) -> "Only the lottery owner can notify its waitlist."
         messageError(title, message) != null -> messageError(title, message)
         recipients.isEmpty() -> "No entrants on this waitlist can receive notifications."
         else -> null

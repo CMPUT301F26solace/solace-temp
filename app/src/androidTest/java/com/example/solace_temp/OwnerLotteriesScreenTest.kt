@@ -21,6 +21,8 @@ import com.example.solace_temp.ui.screens.OwnerLotteriesScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,6 +74,28 @@ class OwnerLotteriesScreenTest {
         ): Boolean = false
         override fun removeCampsiteAsAdmin(campsiteId: String) {}
         override suspend fun declineLotteryInvitation(notificationId: String, campsiteId: String) {}
+        override fun respondToLotteryInvite(
+            lotteryId: String,
+            accept: Boolean,
+            selectedCampsiteIds: List<String>,
+            onResult: (Result<Unit>) -> Unit
+        ) {
+            val userId = _currentProfile.value.deviceId
+            _lotteries.value = _lotteries.value.map { lot ->
+                if (lot.id != lotteryId) {
+                    lot
+                } else if (!accept) {
+                    lot.copy(invitedOwnerIds = lot.invitedOwnerIds.filterNot { it == userId })
+                } else {
+                    lot.copy(
+                        invitedOwnerIds = lot.invitedOwnerIds.filterNot { it == userId },
+                        coOwnerIds = (lot.coOwnerIds + userId).distinct(),
+                        campsiteIds = (lot.campsiteIds + selectedCampsiteIds).distinct()
+                    )
+                }
+            }
+            onResult(Result.success(Unit))
+        }
     }
 
     @Test
@@ -172,5 +196,96 @@ class OwnerLotteriesScreenTest {
             .assertIsDisplayed()
             .performClick()
         composeTestRule.onNodeWithText("Alice Trailblazer").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun ownerLotteries_acceptJointInviteWithCampsite_showsJointBadgeAndCampsites() {
+        val repo = FakeOwnerLotteryRepository()
+        val now = System.currentTimeMillis()
+        repo._profiles.value = repo._profiles.value + Profile(
+            deviceId = "lead-owner",
+            name = "Lead Host",
+            role = UserRole.CAMPSITE_OWNER
+        )
+        repo._campsites.value = repo._campsites.value + Campsite(
+            id = "camp-lead",
+            ownerId = "lead-owner",
+            name = "Summit Meadow"
+        )
+        repo._lotteries.value = listOf(
+            Lottery(
+                id = "lot-joint",
+                name = "Shared Rockies Draw",
+                campsiteIds = listOf("camp-lead"),
+                ownerId = "lead-owner",
+                invitedOwnerIds = listOf("owner-1"),
+                registrationStartMillis = now - 60_000L,
+                registrationEndMillis = now + 600_000L,
+                bookingStartMillis = now + 1_200_000L,
+                bookingEndMillis = now + 2_400_000L
+            )
+        )
+
+        composeTestRule.setContent {
+            OwnerLotteriesScreen(
+                repository = repo,
+                onSelectLottery = {}
+            )
+        }
+
+        composeTestRule.onNodeWithText("Joint Lottery Invitations").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_accept_invite_lot-joint").performClick()
+
+        // Choose camp-1 in the dialog and confirm
+        composeTestRule.onNodeWithTag("accept_campsite_toggle_camp-1").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("btn_confirm_join_lottery").performClick()
+
+        composeTestRule.onNodeWithTag("joint_invite_card_lot-joint").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("joint_lottery_badge_lot-joint").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Joint Lottery · 2 Owners").assertIsDisplayed()
+
+        val updated = repo._lotteries.value.single { it.id == "lot-joint" }
+        assertTrue("owner-1" in updated.coOwnerIds)
+        assertFalse("owner-1" in updated.invitedOwnerIds)
+        assertEquals(listOf("camp-lead", "camp-1"), updated.campsiteIds)
+    }
+
+    @Test
+    fun ownerLotteries_declineJointInvite_removesInvitationWithoutAddingCampsites() {
+        val repo = FakeOwnerLotteryRepository()
+        val now = System.currentTimeMillis()
+        repo._campsites.value = repo._campsites.value + Campsite(
+            id = "camp-lead",
+            ownerId = "lead-owner",
+            name = "Summit Meadow"
+        )
+        repo._lotteries.value = listOf(
+            Lottery(
+                id = "lot-decline",
+                name = "Decline Rockies Draw",
+                campsiteIds = listOf("camp-lead"),
+                ownerId = "lead-owner",
+                invitedOwnerIds = listOf("owner-1"),
+                registrationStartMillis = now - 60_000L,
+                registrationEndMillis = now + 600_000L,
+                bookingStartMillis = now + 1_200_000L,
+                bookingEndMillis = now + 2_400_000L
+            )
+        )
+
+        composeTestRule.setContent {
+            OwnerLotteriesScreen(
+                repository = repo,
+                onSelectLottery = {}
+            )
+        }
+
+        composeTestRule.onNodeWithTag("btn_decline_invite_lot-decline").performClick()
+        composeTestRule.onNodeWithTag("joint_invite_card_lot-decline").assertDoesNotExist()
+
+        val updated = repo._lotteries.value.single { it.id == "lot-decline" }
+        assertFalse("owner-1" in updated.invitedOwnerIds)
+        assertTrue(updated.coOwnerIds.isEmpty())
+        assertEquals(listOf("camp-lead"), updated.campsiteIds)
     }
 }

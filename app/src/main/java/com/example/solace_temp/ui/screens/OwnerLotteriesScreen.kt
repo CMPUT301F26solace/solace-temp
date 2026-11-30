@@ -34,16 +34,20 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -63,11 +67,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.solace_temp.data.AppRepository
+import com.example.solace_temp.models.Campsite
 import com.example.solace_temp.models.Lottery
 import com.example.solace_temp.ui.components.LocalReduceMotion
 import com.example.solace_temp.ui.components.StackedParallaxCard
 import kotlinx.coroutines.launch
 import com.example.solace_temp.ui.theme.CardSurface
+import com.example.solace_temp.ui.theme.ErrorRed
 import com.example.solace_temp.ui.theme.HairlineBorder
 import com.example.solace_temp.ui.theme.Neutral500
 import com.example.solace_temp.ui.theme.Neutral600
@@ -78,7 +84,10 @@ import com.example.solace_temp.ui.theme.SolaceCardShape
 import com.example.solace_temp.ui.theme.SolaceDivider
 import com.example.solace_temp.ui.theme.SolaceInnerCardShape
 import com.example.solace_temp.ui.theme.SolaceRed
+import com.example.solace_temp.ui.theme.SolaceRedSoft
 import com.example.solace_temp.ui.theme.SolaceTokens
+import com.example.solace_temp.ui.theme.StatusActiveBg
+import com.example.solace_temp.ui.theme.StatusActiveGreen
 import com.example.solace_temp.ui.theme.StatusPill
 import com.example.solace_temp.ui.theme.TabularText
 import com.example.solace_temp.ui.theme.solaceCardBorder
@@ -120,11 +129,14 @@ fun OwnerLotteriesScreen(
     onOpenSentNotifications: () -> Unit = {}
 ) {
     val profile by repository.currentProfile.collectAsState()
+    val profiles by repository.profiles.collectAsState()
     val lotteries by repository.lotteries.collectAsState()
     val campsites by repository.campsites.collectAsState()
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(OwnerLotteryFilter.ALL) }
+    var acceptingInviteLottery by remember { mutableStateOf<Lottery?>(null) }
+    var inviteFeedback by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val filterScrollState = rememberScrollState()
     val reduceMotion = LocalReduceMotion.current
@@ -133,21 +145,28 @@ fun OwnerLotteriesScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 1 }
     }
 
-    // Show only lotteries whose campsites actually belong to this owner.
-    val ownedCampsitesById = remember(campsites, profile.deviceId) {
-        campsites.filter { it.ownerId == profile.deviceId }.associateBy { it.id }
+    val campsitesById = remember(campsites) {
+        campsites.associateBy { it.id }
     }
-    val ownedLotteries = remember(lotteries, ownedCampsitesById, profile.deviceId) {
-        lotteries.filter { lottery ->
-            lottery.ownerId == profile.deviceId &&
-                lottery.campsiteIds.isNotEmpty() &&
-                lottery.campsiteIds.all { it in ownedCampsitesById }
+    val profilesById = remember(profiles) {
+        profiles.associateBy { it.deviceId }
+    }
+    val ownedLotteries = remember(lotteries, profile.deviceId) {
+        lotteries.filter { it.isManagedBy(profile.deviceId) }
+    }
+    val invitedLotteries = remember(lotteries, profile.deviceId) {
+        val now = System.currentTimeMillis()
+        lotteries.filter {
+            profile.deviceId.isNotBlank() &&
+                profile.deviceId in it.invitedOwnerIds &&
+                !it.isDrawn &&
+                (it.registrationEndMillis == null || it.registrationEndMillis > now)
         }
     }
 
-    val allEntries = remember(ownedLotteries, ownedCampsitesById) {
+    val allEntries = remember(ownedLotteries, campsitesById) {
         ownedLotteries.map { lottery ->
-            val associatedCampsites = lottery.campsiteIds.mapNotNull { ownedCampsitesById[it] }
+            val associatedCampsites = lottery.campsiteIds.mapNotNull { campsitesById[it] }
             val campsiteNames = associatedCampsites
                 .joinToString(", ") { it.name }
                 .ifBlank { "Assigned Campsites" }
@@ -382,7 +401,138 @@ fun OwnerLotteriesScreen(
             }
         }
 
-        if (ownedLotteries.isEmpty()) {
+        if (!inviteFeedback.isNullOrBlank()) {
+            item(key = "joint_invite_feedback", contentType = "feedback") {
+                Text(
+                    text = inviteFeedback!!,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (inviteFeedback!!.startsWith("Error")) ErrorRed else StatusActiveGreen,
+                    modifier = Modifier.testTag("joint_invite_feedback")
+                )
+            }
+        }
+
+        if (invitedLotteries.isNotEmpty()) {
+            item(key = "joint_invitations_header", contentType = "section_header") {
+                Text(
+                    text = "Joint Lottery Invitations",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Neutral900,
+                    modifier = Modifier.testTag("joint_lottery_invitations_header")
+                )
+            }
+            invitedLotteries.forEach { inviteLottery ->
+                item(key = "joint_invite_${inviteLottery.id}", contentType = "joint_invite_card") {
+                    val hostName = profilesById[inviteLottery.ownerId]?.name?.ifBlank { null }
+                        ?: inviteLottery.ownerId
+                    val currentSiteNames = inviteLottery.campsiteIds
+                        .mapNotNull { campsitesById[it]?.name }
+                        .joinToString(", ")
+                        .ifBlank { "Partner campsites" }
+                    Card(
+                        shape = SolaceCardShape,
+                        colors = solaceCardColors(),
+                        border = solaceCardBorder(),
+                        elevation = solaceCardElevation(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("joint_invite_card_${inviteLottery.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .padding(SolaceTokens.SpaceLG)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceSM)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = inviteLottery.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Neutral900,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(SolaceTokens.RadiusPill),
+                                    color = SolaceRedSoft
+                                ) {
+                                    Text(
+                                        text = "Invitation",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = SolaceRed,
+                                        modifier = Modifier.padding(
+                                            horizontal = SolaceTokens.SpaceSM,
+                                            vertical = SolaceTokens.SpaceXXS
+                                        )
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Invited by $hostName · Current Sites: $currentSiteNames",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Neutral600
+                            )
+                            TabularText(
+                                text = "Registration: ${inviteLottery.registrationStart} to ${inviteLottery.registrationEnd}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Neutral700
+                            )
+                            TabularText(
+                                text = "Booking: ${inviteLottery.bookingStart} to ${inviteLottery.bookingEnd}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Neutral700
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceSM)
+                            ) {
+                                Button(
+                                    onClick = { acceptingInviteLottery = inviteLottery },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SolaceRed,
+                                        contentColor = Color.White
+                                    ),
+                                    shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("btn_accept_invite_${inviteLottery.id}")
+                                ) {
+                                    Text("Accept & Choose Campsites", style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        repository.respondToLotteryInvite(
+                                            lotteryId = inviteLottery.id,
+                                            accept = false,
+                                            selectedCampsiteIds = emptyList()
+                                        ) { result ->
+                                            inviteFeedback = result.fold(
+                                                onSuccess = { "Declined invitation to ${inviteLottery.name}." },
+                                                onFailure = { "Error: ${it.message ?: "Unable to decline invitation."}" }
+                                            )
+                                        }
+                                    },
+                                    border = solaceCardBorder(),
+                                    shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                                    modifier = Modifier.testTag("btn_decline_invite_${inviteLottery.id}")
+                                ) {
+                                    Text("Decline", color = Neutral700, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (ownedLotteries.isEmpty() && invitedLotteries.isEmpty()) {
             item(key = "lottery_empty_state", contentType = "empty_state") {
                 Card(
                     shape = SolaceCardShape,
@@ -472,6 +622,37 @@ fun OwnerLotteriesScreen(
             }
         }
     }
+
+        acceptingInviteLottery?.let { targetInvite ->
+            val myAvailableCampsites = remember(campsites, lotteries, profile.deviceId) {
+                campsites.filter { site ->
+                    site.ownerId == profile.deviceId && isCampsiteAvailableForLottery(site, lotteries)
+                }
+            }
+            AcceptJointLotteryInviteDialog(
+                lottery = targetInvite,
+                availableCampsites = myAvailableCampsites,
+                onDismiss = { acceptingInviteLottery = null },
+                onConfirm = { selectedSiteIds, onDone ->
+                    repository.respondToLotteryInvite(
+                        lotteryId = targetInvite.id,
+                        accept = true,
+                        selectedCampsiteIds = selectedSiteIds
+                    ) { result ->
+                        result.fold(
+                            onSuccess = {
+                                inviteFeedback = "Joined joint lottery ${targetInvite.name}."
+                                acceptingInviteLottery = null
+                                onDone(null)
+                            },
+                            onFailure = { err ->
+                                onDone(err.message ?: "Could not join this joint lottery.")
+                            }
+                        )
+                    }
+                }
+            )
+        }
 
         AnimatedVisibility(
             visible = showScrollToTop,
@@ -609,6 +790,41 @@ private fun OwnerLotteryFeedCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val ownerCount = lottery.allOwnerIds().size
+                    if (ownerCount > 1) {
+                        Surface(
+                            shape = RoundedCornerShape(SolaceTokens.RadiusPill),
+                            color = StatusActiveBg,
+                            modifier = Modifier.testTag("joint_lottery_badge_${lottery.id}")
+                        ) {
+                            Text(
+                                text = "Joint Lottery · $ownerCount Owners",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = StatusActiveGreen,
+                                modifier = Modifier.padding(
+                                    horizontal = SolaceTokens.SpaceSM,
+                                    vertical = SolaceTokens.SpaceXXS
+                                )
+                            )
+                        }
+                    } else if (lottery.invitedOwnerIds.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(SolaceTokens.RadiusPill),
+                            color = SolaceRedSoft
+                        ) {
+                            Text(
+                                text = "${lottery.invitedOwnerIds.size} Pending Co-Owner Invite(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = SolaceRed,
+                                modifier = Modifier.padding(
+                                    horizontal = SolaceTokens.SpaceSM,
+                                    vertical = SolaceTokens.SpaceXXS
+                                )
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.width(SolaceTokens.SpaceSM))
                 StatusPill(status = status)
@@ -710,4 +926,130 @@ private fun OwnerLotteryFeedCard(
             }
         }
     }
+}
+
+@Composable
+private fun AcceptJointLotteryInviteDialog(
+    lottery: Lottery,
+    availableCampsites: List<Campsite>,
+    onDismiss: () -> Unit,
+    onConfirm: (List<String>, (String?) -> Unit) -> Unit
+) {
+    var selectedSiteIds by remember(lottery.id, availableCampsites) {
+        mutableStateOf(availableCampsites.take(1).map { it.id })
+    }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        title = { Text("Join ${lottery.name}", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceSM)) {
+                TabularText(
+                    text = "Registration: ${lottery.registrationStart} to ${lottery.registrationEnd}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Neutral700
+                )
+                TabularText(
+                    text = "Booking: ${lottery.bookingStart} to ${lottery.bookingEnd}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Neutral700
+                )
+                Text(
+                    text = "Select your available campsite(s) to include in this joint lottery:",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Neutral900
+                )
+                if (availableCampsites.isEmpty()) {
+                    Text(
+                        text = "You have no available campsites that are not already in an ongoing lottery.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ErrorRed
+                    )
+                } else {
+                    availableCampsites.forEach { site ->
+                        val checked = site.id in selectedSiteIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(SolaceTokens.RadiusMD))
+                                .clickable(enabled = !isSubmitting) {
+                                    selectedSiteIds = if (checked) {
+                                        selectedSiteIds - site.id
+                                    } else {
+                                        selectedSiteIds + site.id
+                                    }
+                                }
+                                .padding(vertical = SolaceTokens.SpaceXS)
+                                .testTag("accept_campsite_toggle_${site.id}"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    if (!isSubmitting) {
+                                        selectedSiteIds = if (isChecked) {
+                                            (selectedSiteIds + site.id).distinct()
+                                        } else {
+                                            selectedSiteIds - site.id
+                                        }
+                                    }
+                                }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = site.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Neutral900
+                                )
+                                Text(
+                                    text = "Max Guests: ${site.maxOccupancy} · $${site.pricePerNight.toInt()}/night",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Neutral600
+                                )
+                            }
+                        }
+                    }
+                }
+                errorMsg?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ErrorRed
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    isSubmitting = true
+                    errorMsg = null
+                    onConfirm(selectedSiteIds) { err ->
+                        isSubmitting = false
+                        errorMsg = err
+                    }
+                },
+                enabled = !isSubmitting && selectedSiteIds.isNotEmpty(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SolaceRed,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier.testTag("btn_confirm_join_lottery")
+            ) {
+                Text(if (isSubmitting) "Joining..." else "Join Joint Lottery")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isSubmitting
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
 }

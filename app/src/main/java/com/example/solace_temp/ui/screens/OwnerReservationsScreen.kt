@@ -3,7 +3,10 @@
  *
  * Purpose: Composable screen allowing campsite owners to view, filter (by status and campsite),
  * inspect, and cancel reservations across their registered campsites.
+ *
+ * Outstanding Issues: None currently known.
  */
+
 package com.example.solace_temp.ui.screens
 
 import androidx.compose.foundation.BorderStroke

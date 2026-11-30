@@ -45,7 +45,6 @@ fun OwnerWaitlistScreen(
 ) {
     val profile by repository.currentProfile.collectAsState()
     val lotteries by repository.lotteries.collectAsState()
-    val campsites by repository.campsites.collectAsState()
     val reservations by repository.reservations.collectAsState()
     val loadingError by repository.lotteryLoadError.collectAsState()
     val profiles by repository.profiles.collectAsState()
@@ -54,13 +53,7 @@ fun OwnerWaitlistScreen(
     var sendError by remember { mutableStateOf<String?>(null) }
     var sendFeedback by remember { mutableStateOf<String?>(null) }
     val lottery = lotteries.firstOrNull { it.id == lotteryId }
-    val ownedCampsiteIds = campsites.filter { it.ownerId == profile.deviceId }
-        .map { it.id }.toSet()
-    val isOwner = lottery?.let { selected ->
-        selected.ownerId == profile.deviceId &&
-            selected.campsiteIds.isNotEmpty() &&
-            selected.campsiteIds.all { it in ownedCampsiteIds }
-    } ?: false
+    val isOwner = lottery?.isManagedBy(profile.deviceId) ?: false
 
     Scaffold(
         containerColor = OwnerBackground,

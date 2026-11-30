@@ -10,16 +10,34 @@
  */
 package com.example.solace_temp.data
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
-import android.provider.Settings
 import android.util.Log
-import com.example.solace_temp.models.*
+import com.example.solace_temp.models.AdminAuditAccessLog
+import com.example.solace_temp.models.AdminImageRemovalLog
+import com.example.solace_temp.models.AdminRatingRemovalLog
+import com.example.solace_temp.models.AppNotification
+import com.example.solace_temp.models.BroadcastNotification
+import com.example.solace_temp.models.Campsite
+import com.example.solace_temp.models.CampsiteReview
+import com.example.solace_temp.models.CancellationOutcome
+import com.example.solace_temp.models.Lottery
+import com.example.solace_temp.models.MediaEntityType
+import com.example.solace_temp.models.NotificationChannel
+import com.example.solace_temp.models.NotificationDeliveryStatus
+import com.example.solace_temp.models.NotificationType
+import com.example.solace_temp.models.OwnerEntrantMessage
+import com.example.solace_temp.models.Profile
+import com.example.solace_temp.models.Reservation
+import com.example.solace_temp.models.ReservationStatus
+import com.example.solace_temp.models.SystemNotificationLog
+import com.example.solace_temp.models.UploadedMediaAsset
+import com.example.solace_temp.models.UserRole
+import com.example.solace_temp.models.isUpcomingAndCancellable
+import com.example.solace_temp.ui.screens.isCampsiteAvailableForLottery
 import com.example.solace_temp.validation.WaitingListException
 import com.example.solace_temp.validation.WaitingListRules
 import com.example.solace_temp.validation.WaitlistNotificationRules
-import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
 import kotlinx.coroutines.GlobalScope
@@ -36,11 +54,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
-import java.util.UUID
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import kotlin.coroutines.resume
 
 /**
@@ -105,6 +123,9 @@ class FirestoreAppRepository(context: Context) : AppRepository {
 
     /** Mutable flow containing the current user's notifications. */
     private val _notifications = MutableStateFlow<List<AppNotification>>(emptyList())
+
+    /** Prevents [listenToCurrentProfile] from immediately recreating a deleted profile doc. */
+    private var isProfileDeleted = false
     
     /** Exposes the list of notifications flow. */
     override val notifications: StateFlow<List<AppNotification>> = _notifications.asStateFlow()
@@ -236,13 +257,14 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 return@addSnapshotListener
             }
             if (snapshot != null && snapshot.exists()) {
+                isProfileDeleted = false
                 val profile = snapshot.toObject(Profile::class.java)
                 if (profile != null) {
                     val rawAdmin = snapshot.getBoolean("admin") ?: snapshot.getBoolean("isAdmin")
                     val updated = if (rawAdmin != null) profile.copy(isAdmin = rawAdmin) else profile
                     _currentProfile.value = updated
                 }
-            } else {
+            } else if (!isProfileDeleted) {
                 // First time this device opens the app -> create profile document in Firestore
                 docRef.set(_currentProfile.value)
             }
@@ -267,6 +289,97 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         db.collection("campsites").addSnapshotListener { snapshot, error ->
             if (error != null || snapshot == null) return@addSnapshotListener
             _campsites.value = snapshot.toObjects(Campsite::class.java)
+        }
+    }
+
+    override fun deleteEntrantProfile(
+        entrantId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val targetId = entrantId.ifBlank { deviceId }
+        if (targetId.isBlank()) {
+            onResult(Result.failure(IllegalStateException("Profile ID is unavailable.")))
+            return
+        }
+
+        val profileToDelete = _profiles.value.find { it.deviceId == targetId }
+            ?: _currentProfile.value.takeIf { it.deviceId == targetId }
+
+        fun removeFromWaitingListsAndProfile() {
+            if (targetId == deviceId) {
+                isProfileDeleted = true
+            }
+
+            // 1. Remove entrant from all lotteries' waiting lists in Firestore
+            db.collection("lotteries").get()
+                .addOnSuccessListener { snap ->
+                    val batch = db.batch()
+                    for (doc in snap.documents) {
+                        val lot = doc.toObject(Lottery::class.java) ?: continue
+                        if (targetId in lot.waitingListEntrantIds || targetId in lot.waitlistJoinedAtMillis) {
+                            val updatedWaitlist = lot.waitingListEntrantIds.filterNot { it == targetId }
+                            val updatedJoinedAt = lot.waitlistJoinedAtMillis - targetId
+                            batch.update(
+                                doc.reference,
+                                mapOf(
+                                    "waitingListEntrantIds" to updatedWaitlist,
+                                    "waitlistJoinedAtMillis" to updatedJoinedAt
+                                )
+                            )
+                        }
+                    }
+
+                    // 2. Permanently delete the entrant's profile document
+                    batch.delete(db.collection("profiles").document(targetId))
+
+                    batch.commit()
+                        .addOnSuccessListener {
+                            _profiles.update { list -> list.filterNot { it.deviceId == targetId } }
+                            _lotteries.update { list ->
+                                list.map { lot ->
+                                    lot.copy(
+                                        waitingListEntrantIds = lot.waitingListEntrantIds.filterNot { it == targetId },
+                                        waitlistJoinedAtMillis = lot.waitlistJoinedAtMillis - targetId
+                                    )
+                                }
+                            }
+                            if (targetId == deviceId) {
+                                _currentProfile.value = Profile(
+                                    deviceId = targetId,
+                                    name = "",
+                                    email = "",
+                                    phone = "",
+                                    role = UserRole.ENTRANT,
+                                    isAdmin = false
+                                )
+                            }
+                            onResult(Result.success(Unit))
+                        }
+                        .addOnFailureListener { err ->
+                            isProfileDeleted = false
+                            Log.e("FirestoreRepo", "Failed to delete profile $targetId", err)
+                            onResult(Result.failure(err))
+                        }
+                }
+                .addOnFailureListener { err ->
+                    isProfileDeleted = false
+                    Log.e("FirestoreRepo", "Failed to load lotteries for profile deletion", err)
+                    onResult(Result.failure(err))
+                }
+        }
+
+        // Delete associated profile picture from Firebase Storage if present
+        val imageUrl = profileToDelete?.profileImageUrl.orEmpty()
+        if (imageUrl.isNotBlank() && (imageUrl.startsWith("gs://") || imageUrl.contains("firebasestorage"))) {
+            runCatching {
+                FirebaseStorage.getInstance().getReferenceFromUrl(imageUrl).delete()
+                    .addOnCompleteListener { removeFromWaitingListsAndProfile() }
+            }.onFailure {
+                Log.w("FirestoreRepo", "Could not resolve storage ref for profile image, continuing deletion", it)
+                removeFromWaitingListsAndProfile()
+            }
+        } else {
+            removeFromWaitingListsAndProfile()
         }
     }
 
@@ -671,6 +784,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
 
     /** Switches the local and remote profile role. */
     override fun switchRole(newRole: UserRole) {
+        if (isProfileDeleted) return
         if (newRole == UserRole.ADMIN && !_currentProfile.value.isAdmin) {
             return
         }
@@ -722,6 +836,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
 
     /** Updates the profile information in Firestore. */
     override fun updateProfile(profile: Profile) {
+        isProfileDeleted = false
         _currentProfile.value = profile
         db.collection("profiles").document(deviceId).set(profile)
     }
@@ -735,6 +850,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         profile: Profile,
         onResult: (Result<Unit>) -> Unit
     ) {
+        isProfileDeleted = false
         db.collection("profiles")
             .document(deviceId)
             .set(profile)
@@ -900,9 +1016,287 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     /** Creates a new lottery in Firestore. */
     override fun createLottery(lottery: Lottery): Lottery {
         val newId = if (lottery.id.isBlank()) "lot-${UUID.randomUUID().toString().take(6)}" else lottery.id
-        val newLottery = lottery.copy(id = newId, ownerId = deviceId)
+        val cleanCoOwners = lottery.coOwnerIds.filter { it.isNotBlank() && it != deviceId }.distinct()
+        val cleanInvited = lottery.invitedOwnerIds
+            .filter { it.isNotBlank() && it != deviceId && it !in cleanCoOwners }
+            .distinct()
+        val newLottery = lottery.copy(
+            id = newId,
+            ownerId = deviceId,
+            campsiteIds = lottery.campsiteIds.filter { it.isNotBlank() }.distinct(),
+            coOwnerIds = cleanCoOwners,
+            invitedOwnerIds = cleanInvited
+        )
+        _lotteries.update { list -> if (list.none { it.id == newId }) list + newLottery else list }
         db.collection("lotteries").document(newId).set(newLottery)
         return newLottery
+    }
+
+    /** Creates a new lottery in Firestore and reports completion once persisted. */
+    override fun createLottery(
+        lottery: Lottery,
+        onResult: (Result<Lottery>) -> Unit
+    ) {
+        val newId = if (lottery.id.isBlank()) "lot-${UUID.randomUUID().toString().take(6)}" else lottery.id
+        val cleanCoOwners = lottery.coOwnerIds.filter { it.isNotBlank() && it != deviceId }.distinct()
+        val cleanInvited = lottery.invitedOwnerIds
+            .filter { it.isNotBlank() && it != deviceId && it !in cleanCoOwners }
+            .distinct()
+        val newLottery = lottery.copy(
+            id = newId,
+            ownerId = deviceId,
+            campsiteIds = lottery.campsiteIds.filter { it.isNotBlank() }.distinct(),
+            coOwnerIds = cleanCoOwners,
+            invitedOwnerIds = cleanInvited
+        )
+        _lotteries.update { list -> if (list.none { it.id == newId }) list + newLottery else list }
+        db.collection("lotteries").document(newId).set(newLottery)
+            .addOnSuccessListener { onResult(Result.success(newLottery)) }
+            .addOnFailureListener { error ->
+                Log.e("FirestoreRepo", "Lottery creation failed", error)
+                onResult(Result.failure(error))
+            }
+    }
+
+    /** Invites other campsite owners to collaborate on a lottery inside a Firestore transaction. */
+    override fun inviteOwnersToLottery(
+        lotteryId: String,
+        targetOwnerIds: List<String>,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        if (lotteryId.isBlank() || '/' in lotteryId) {
+            onResult(Result.failure(IllegalArgumentException("Lottery not found.")))
+            return
+        }
+        val cleanTargets = targetOwnerIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanTargets.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("Select at least one campsite owner to invite.")))
+            return
+        }
+
+        val lotteryRef = db.collection("lotteries").document(lotteryId)
+        val profileRefs = cleanTargets.map { it to db.collection("profiles").document(it) }
+
+        db.runTransaction { tx ->
+            val lottery = tx.get(lotteryRef).toObject(Lottery::class.java)
+                ?: throw NoSuchElementException("Lottery not found.")
+            val now = System.currentTimeMillis()
+            if (lottery.isDrawn || (lottery.registrationEndMillis != null && lottery.registrationEndMillis <= now)) {
+                throw IllegalStateException("Cannot invite co-owners after registration closes or draw completes.")
+            }
+
+            val profileSnapshots = profileRefs.map { (id, ref) -> id to tx.get(ref).toObject(Profile::class.java) }
+            for ((targetId, targetProfile) in profileSnapshots) {
+                if (targetProfile == null || targetProfile.role != UserRole.CAMPSITE_OWNER) {
+                    throw IllegalArgumentException("Target owner $targetId does not have a campsite owner profile.")
+                }
+                if (targetId == lottery.ownerId || targetId in lottery.coOwnerIds) {
+                    throw IllegalArgumentException("Owner $targetId is already participating in this lottery.")
+                }
+            }
+
+            val newlyInvited = cleanTargets.filter { it !in lottery.invitedOwnerIds }
+            val updatedInvited = (lottery.invitedOwnerIds + cleanTargets).distinct()
+            tx.update(lotteryRef, "invitedOwnerIds", updatedInvited)
+
+            val formattedTime = SimpleDateFormat("MMM dd, yyyy · h:mm a", Locale.getDefault())
+                .format(Date(now))
+            val primaryCampsiteId = lottery.campsiteIds.firstOrNull().orEmpty()
+            newlyInvited.forEach { targetId ->
+                val notifId = "notif-coowner-${lottery.id}-$targetId"
+                val notification = AppNotification(
+                    id = notifId,
+                    recipientId = targetId,
+                    senderId = lottery.ownerId,
+                    campsiteId = primaryCampsiteId,
+                    title = "Joint Lottery Invitation",
+                    message = "${lottery.name} · You've been invited to collaborate (${lottery.registrationStart} to ${lottery.registrationEnd}).",
+                    timestamp = formattedTime,
+                    isLotteryWin = false,
+                    isSeen = false
+                )
+                tx.set(db.collection("notifications").document(notifId), notification)
+            }
+            updatedInvited
+        }.addOnSuccessListener { updatedInvited ->
+            _lotteries.update { list ->
+                list.map { if (it.id == lotteryId) it.copy(invitedOwnerIds = updatedInvited) else it }
+            }
+            onResult(Result.success(Unit))
+        }.addOnFailureListener { error ->
+            Log.e("FirestoreRepo", "Invite co-owners failed", error)
+            onResult(Result.failure(error))
+        }
+    }
+
+    /** Atomically accepts or declines a joint lottery invitation as the current device owner. */
+    override fun respondToLotteryInvite(
+        lotteryId: String,
+        accept: Boolean,
+        selectedCampsiteIds: List<String>,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        if (deviceId.isBlank()) {
+            onResult(Result.failure(IllegalStateException("Device profile is unavailable.")))
+            return
+        }
+        if (lotteryId.isBlank() || '/' in lotteryId) {
+            onResult(Result.failure(IllegalArgumentException("Lottery not found.")))
+            return
+        }
+        val cleanSiteIds = selectedCampsiteIds.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (accept && cleanSiteIds.isEmpty()) {
+            onResult(Result.failure(IllegalArgumentException("Select at least one of your available campsites to join.")))
+            return
+        }
+
+        val lotteryRef = db.collection("lotteries").document(lotteryId)
+        val notifRef = db.collection("notifications").document("notif-coowner-${lotteryId}-$deviceId")
+        val siteRefs = if (accept) cleanSiteIds.map { it to db.collection("campsites").document(it) } else emptyList()
+        val relatedOtherLotteryIds = if (accept) {
+            _lotteries.value
+                .filter { it.id != lotteryId && it.campsiteIds.any { cid -> cid in cleanSiteIds } }
+                .map { it.id }
+                .distinct()
+        } else {
+            emptyList()
+        }
+        val otherLotteryRefs = relatedOtherLotteryIds.map { db.collection("lotteries").document(it) }
+
+        db.runTransaction { tx ->
+            val lottery = tx.get(lotteryRef).toObject(Lottery::class.java)
+                ?: throw NoSuchElementException("Lottery not found.")
+            if (deviceId !in lottery.invitedOwnerIds) {
+                throw IllegalStateException("You do not have a pending invitation for this lottery.")
+            }
+            val now = System.currentTimeMillis()
+            if (lottery.isDrawn || (lottery.registrationEndMillis != null && lottery.registrationEndMillis <= now)) {
+                throw IllegalStateException("This lottery is no longer accepting co-owner responses.")
+            }
+
+            if (!accept) {
+                val updatedInvited = lottery.invitedOwnerIds.filterNot { it == deviceId }
+                tx.update(lotteryRef, "invitedOwnerIds", updatedInvited)
+                tx.delete(notifRef)
+                return@runTransaction Triple(updatedInvited, lottery.coOwnerIds, lottery.campsiteIds)
+            }
+
+            val loadedSites = siteRefs.map { (_, ref) -> tx.get(ref).toObject(Campsite::class.java) }
+            val loadedOtherLotteries = otherLotteryRefs.mapNotNull { tx.get(it).toObject(Lottery::class.java) }
+
+            for (site in loadedSites) {
+                if (site == null) {
+                    throw NoSuchElementException("Selected campsite could not be found.")
+                }
+                if (site.ownerId != deviceId) {
+                    throw SecurityException("You can only add campsites that you own.")
+                }
+                if (!isCampsiteAvailableForLottery(site, loadedOtherLotteries)) {
+                    throw IllegalStateException("${site.name} is already part of an ongoing lottery.")
+                }
+            }
+
+            val updatedInvited = lottery.invitedOwnerIds.filterNot { it == deviceId }
+            val updatedCoOwners = (lottery.coOwnerIds + deviceId).distinct()
+            val updatedCampsites = (lottery.campsiteIds + cleanSiteIds).distinct()
+
+            tx.update(
+                lotteryRef,
+                mapOf(
+                    "invitedOwnerIds" to updatedInvited,
+                    "coOwnerIds" to updatedCoOwners,
+                    "campsiteIds" to updatedCampsites
+                )
+            )
+            tx.delete(notifRef)
+            Triple(updatedInvited, updatedCoOwners, updatedCampsites)
+        }.addOnSuccessListener { (updatedInvited, updatedCoOwners, updatedCampsites) ->
+            _lotteries.update { list ->
+                list.map {
+                    if (it.id == lotteryId) {
+                        it.copy(
+                            invitedOwnerIds = updatedInvited,
+                            coOwnerIds = updatedCoOwners,
+                            campsiteIds = updatedCampsites
+                        )
+                    } else {
+                        it
+                    }
+                }
+            }
+            onResult(Result.success(Unit))
+        }.addOnFailureListener { error ->
+            Log.e("FirestoreRepo", "Respond to lottery invite failed", error)
+            onResult(Result.failure(error))
+        }
+    }
+
+    /** Atomically removes the current co-owner and their campsites from a joint lottery. */
+    override fun leaveJointLottery(
+        lotteryId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        if (deviceId.isBlank()) {
+            onResult(Result.failure(IllegalStateException("Device profile is unavailable.")))
+            return
+        }
+        if (lotteryId.isBlank() || '/' in lotteryId) {
+            onResult(Result.failure(IllegalArgumentException("Lottery not found.")))
+            return
+        }
+
+        val lotteryRef = db.collection("lotteries").document(lotteryId)
+        val cachedSiteIds = _lotteries.value.find { it.id == lotteryId }?.campsiteIds.orEmpty()
+        val cachedSiteRefs = cachedSiteIds.map { it to db.collection("campsites").document(it) }
+
+        db.runTransaction { tx ->
+            val lottery = tx.get(lotteryRef).toObject(Lottery::class.java)
+                ?: throw NoSuchElementException("Lottery not found.")
+            if (deviceId !in lottery.coOwnerIds) {
+                throw IllegalStateException("Only participating co-owners can leave a joint lottery.")
+            }
+            val now = System.currentTimeMillis()
+            if (lottery.isDrawn || (lottery.registrationEndMillis != null && lottery.registrationEndMillis <= now)) {
+                throw IllegalStateException("Cannot leave a joint lottery after registration closes or draw completes.")
+            }
+
+            // Read all campsite docs referenced by the lottery before writing
+            val siteRefsMap = cachedSiteRefs.toMap()
+            val mySiteIds = lottery.campsiteIds.filter { siteId ->
+                val ref = siteRefsMap[siteId] ?: db.collection("campsites").document(siteId)
+                val site = tx.get(ref).toObject(Campsite::class.java)
+                site?.ownerId == deviceId
+            }.toSet()
+
+            val remainingSites = lottery.campsiteIds.filterNot { it in mySiteIds }
+            if (remainingSites.isEmpty()) {
+                throw IllegalStateException("Cannot leave because at least one campsite must remain in the lottery.")
+            }
+
+            val updatedCoOwners = lottery.coOwnerIds.filterNot { it == deviceId }
+            tx.update(
+                lotteryRef,
+                mapOf(
+                    "coOwnerIds" to updatedCoOwners,
+                    "campsiteIds" to remainingSites
+                )
+            )
+            updatedCoOwners to remainingSites
+        }.addOnSuccessListener { (updatedCoOwners, remainingSites) ->
+            _lotteries.update { list ->
+                list.map {
+                    if (it.id == lotteryId) {
+                        it.copy(coOwnerIds = updatedCoOwners, campsiteIds = remainingSites)
+                    } else {
+                        it
+                    }
+                }
+            }
+            onResult(Result.success(Unit))
+        }.addOnFailureListener { error ->
+            Log.e("FirestoreRepo", "Leave joint lottery failed", error)
+            onResult(Result.failure(error))
+        }
     }
 
     /**
@@ -911,21 +1305,13 @@ class FirestoreAppRepository(context: Context) : AppRepository {
      */
     override fun updateLottery(lottery: Lottery) {
         if (lottery.id.isNotBlank()) {
-            _lotteries.update { list ->
-                list.map { if (it.id == lottery.id) lottery else it }
-            }
-            db.collection("lotteries").document(lottery.id).set(lottery)
-                .addOnSuccessListener {
-                    Log.d("FirestoreRepo", "Lottery updated successfully: ${lottery.id}")
-                }
-                .addOnFailureListener { error ->
-                    Log.e("FirestoreRepo", "Lottery update failed", error)
-                }
+            updateLottery(lottery) {}
         }
     }
 
     /**
-     * Updates an existing lottery in Firestore with callback response.
+     * Updates an existing lottery in Firestore with callback response inside a transaction,
+     * preserving concurrent waitlist, co-owner, invitation, and winner changes.
      * @param lottery The updated [Lottery] configuration to save.
      * @param onResult Receives success or failure when saving finishes.
      */
@@ -933,21 +1319,81 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         lottery: Lottery,
         onResult: (Result<Unit>) -> Unit
     ) {
-        if (lottery.id.isBlank()) {
+        if (lottery.id.isBlank() || '/' in lottery.id) {
             onResult(Result.failure(IllegalArgumentException("Lottery ID cannot be empty")))
             return
         }
-        _lotteries.update { list ->
-            list.map { if (it.id == lottery.id) lottery else it }
+        val lotteryRef = db.collection("lotteries").document(lottery.id)
+        val cachedSitesById = _campsites.value.associateBy { it.id }
+
+        db.runTransaction { tx ->
+            val liveLottery = tx.get(lotteryRef).toObject(Lottery::class.java)
+                ?: throw NoSuchElementException("Lottery not found.")
+            val liveCoOwners = liveLottery.coOwnerIds
+                .filter { it.isNotBlank() && it != liveLottery.ownerId }
+                .distinct()
+            val candidateSiteIds = (liveLottery.campsiteIds + lottery.campsiteIds)
+                .filter { it.isNotBlank() }
+                .distinct()
+            val liveSitesById = candidateSiteIds.associateWith { siteId ->
+                tx.get(db.collection("campsites").document(siteId)).toObject(Campsite::class.java)
+                    ?: cachedSitesById[siteId]
+            }
+            val livePartnerSiteIds = liveLottery.campsiteIds.filter { siteId ->
+                val site = liveSitesById[siteId]
+                site != null && site.ownerId != liveLottery.ownerId && site.ownerId in liveCoOwners
+            }
+            val leadOwnedSiteIds = lottery.campsiteIds.filter { siteId ->
+                val site = liveSitesById[siteId]
+                site == null || site.ownerId == liveLottery.ownerId
+            }
+            val mergedCampsiteIds = (leadOwnedSiteIds + livePartnerSiteIds)
+                .filter { it.isNotBlank() }
+                .distinct()
+
+            tx.update(
+                lotteryRef,
+                mapOf(
+                    "name" to lottery.name,
+                    "campsiteIds" to mergedCampsiteIds,
+                    "maxWinners" to lottery.maxWinners,
+                    "waitlistCapacity" to lottery.waitlistCapacity,
+                    "registrationStartMillis" to lottery.registrationStartMillis,
+                    "registrationEndMillis" to lottery.registrationEndMillis,
+                    "registrationStart" to lottery.registrationStart,
+                    "registrationEnd" to lottery.registrationEnd,
+                    "bookingStartMillis" to lottery.bookingStartMillis,
+                    "bookingEndMillis" to lottery.bookingEndMillis,
+                    "bookingStart" to lottery.bookingStart,
+                    "bookingEnd" to lottery.bookingEnd,
+                    "isDrawn" to lottery.isDrawn
+                )
+            )
+            liveLottery.copy(
+                name = lottery.name,
+                campsiteIds = mergedCampsiteIds,
+                maxWinners = lottery.maxWinners,
+                waitlistCapacity = lottery.waitlistCapacity,
+                registrationStartMillis = lottery.registrationStartMillis,
+                registrationEndMillis = lottery.registrationEndMillis,
+                registrationStart = lottery.registrationStart,
+                registrationEnd = lottery.registrationEnd,
+                bookingStartMillis = lottery.bookingStartMillis,
+                bookingEndMillis = lottery.bookingEndMillis,
+                bookingStart = lottery.bookingStart,
+                bookingEnd = lottery.bookingEnd,
+                isDrawn = lottery.isDrawn
+            )
+        }.addOnSuccessListener { updatedLive ->
+            _lotteries.update { list ->
+                list.map { if (it.id == updatedLive.id) updatedLive else it }
+            }
+            Log.d("FirestoreRepo", "Lottery updated successfully: ${updatedLive.id}")
+            onResult(Result.success(Unit))
+        }.addOnFailureListener { error ->
+            Log.e("FirestoreRepo", "Lottery update failed", error)
+            onResult(Result.failure(error))
         }
-        db.collection("lotteries").document(lottery.id).set(lottery)
-            .addOnSuccessListener {
-                onResult(Result.success(Unit))
-            }
-            .addOnFailureListener { error ->
-                Log.e("FirestoreRepo", "Lottery update failed", error)
-                onResult(Result.failure(error))
-            }
     }
 
     /** Adds the given entrant to the waiting list of a specific lottery in Firestore. */
@@ -1830,6 +2276,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         val toDelete = _notifications.value
             .filter { notif ->
                 notif.id.isNotBlank() &&
+                        !notif.id.startsWith("notif-coowner-") &&
                         !notif.isLotteryWin &&
                         notif.reservationConfirmationId.isBlank() &&
                         notif.isSeen &&

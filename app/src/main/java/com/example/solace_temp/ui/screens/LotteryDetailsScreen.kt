@@ -281,11 +281,18 @@ fun LotteryDetailsScreen(
                 getLotteryStatus(lottery, associatedCampsites.firstOrNull())
             }
             val (statusBg, statusFg) = statusColors(lotteryStatus)
-            val isOwnerOrAdmin = lottery.ownerId == profile.deviceId || (profile.isAdmin && profile.role == UserRole.ADMIN)
+            val profilesById = remember(profiles) { profiles.associateBy { it.deviceId } }
+            val isLeadOwner = lottery.ownerId == profile.deviceId
+            val isCoOwner = profile.deviceId.isNotBlank() && profile.deviceId in lottery.coOwnerIds
+            val isManagingOwner = lottery.isManagedBy(profile.deviceId)
+            val isAdmin = profile.isAdmin && profile.role == UserRole.ADMIN
+            val isOwnerOrAdmin = isManagingOwner || isAdmin
+            val canEditLottery = isLeadOwner || isAdmin
             val isPastDeadline by remember(lottery.registrationEndMillis, lottery.registrationEnd) {
                 derivedStateOf { (lottery.effectiveRegistrationEndMillis() ?: Long.MAX_VALUE) <= countdownNow }
             }
             var showEditLotteryDialog by remember { mutableStateOf(false) }
+            var leaveFeedback by remember { mutableStateOf<String?>(null) }
             var isWinnersRevealed by rememberSaveable(lottery.id) { mutableStateOf(false) }
 
             Column(
@@ -321,9 +328,13 @@ fun LotteryDetailsScreen(
                                 verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceXXS)
                             ) {
                                 Text(
-                                    text = "LOTTERY DOSSIER",
+                                    text = if (lottery.coOwnerIds.isNotEmpty()) {
+                                        "JOINT LOTTERY DOSSIER · ${lottery.allOwnerIds().size} OWNERS"
+                                    } else {
+                                        "LOTTERY DOSSIER"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Neutral500
+                                    color = if (lottery.coOwnerIds.isNotEmpty()) SolaceRed else Neutral500
                                 )
                                 Text(
                                     text = lottery.name,
@@ -368,6 +379,13 @@ fun LotteryDetailsScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Column(modifier = Modifier.weight(1f)) {
+                                                val siteOwnerName = profilesById[site.ownerId]?.name?.ifBlank { null }
+                                                    ?: site.ownerId
+                                                val ownerRoleLabel = if (site.ownerId == lottery.ownerId) {
+                                                    "Lead Owner"
+                                                } else {
+                                                    "Co-Owner"
+                                                }
                                                 Text(
                                                     site.name,
                                                     fontWeight = FontWeight.Bold,
@@ -379,6 +397,13 @@ fun LotteryDetailsScreen(
                                                 Text(
                                                     "📍 ${site.location.locationName}",
                                                     style = MaterialTheme.typography.bodySmall,
+                                                    color = Neutral600,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    "Owner: $siteOwnerName ($ownerRoleLabel)",
+                                                    style = MaterialTheme.typography.labelSmall,
                                                     color = Neutral600,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -490,7 +515,7 @@ fun LotteryDetailsScreen(
                                         modifier = Modifier.padding(SolaceTokens.SpaceMD)
                                     )
                                 }
-                                if (lottery.ownerId == profile.deviceId && lottery.isDrawn) {
+                                if (isLeadOwner && lottery.isDrawn) {
                                     Button(
                                         onClick = { repository.redrawLottery(lottery.id) },
                                         modifier = Modifier.fillMaxWidth(),
@@ -507,7 +532,7 @@ fun LotteryDetailsScreen(
                             else -> Unit
                         }
 
-                        if (lottery.ownerId == profile.deviceId) {
+                        if (isManagingOwner) {
                             OutlinedButton(
                                 onClick = { onViewWaitlist(lottery.id) },
                                 modifier = Modifier.fillMaxWidth(),
@@ -519,6 +544,39 @@ fun LotteryDetailsScreen(
                                 shape = RoundedCornerShape(SolaceTokens.RadiusMD)
                             ) {
                                 Text("View Waitlist", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+
+                        if (isCoOwner && !lottery.isDrawn && !isPastDeadline) {
+                            OutlinedButton(
+                                onClick = {
+                                    repository.leaveJointLottery(lottery.id) { result ->
+                                        result.fold(
+                                            onSuccess = { onBack() },
+                                            onFailure = { err ->
+                                                leaveFeedback = err.message ?: "Unable to leave joint lottery."
+                                            }
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("btn_leave_joint_lottery"),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = CardSurface,
+                                    contentColor = ErrorRed
+                                ),
+                                border = solaceCardBorder(),
+                                shape = RoundedCornerShape(SolaceTokens.RadiusMD)
+                            ) {
+                                Text("Leave Joint Lottery", style = MaterialTheme.typography.labelLarge)
+                            }
+                            leaveFeedback?.let { msg ->
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ErrorRed
+                                )
                             }
                         }
 
@@ -542,7 +600,7 @@ fun LotteryDetailsScreen(
                             }
                         }
 
-                        if (isOwnerOrAdmin) {
+                        if (canEditLottery) {
                             OutlinedButton(
                                 onClick = {
                                     val now = System.currentTimeMillis()
@@ -568,7 +626,7 @@ fun LotteryDetailsScreen(
                             }
                         }
 
-                        if (isOwnerOrAdmin) {
+                        if (canEditLottery) {
                             Button(
                                 onClick = { showEditLotteryDialog = true },
                                 modifier = Modifier.fillMaxWidth(),
