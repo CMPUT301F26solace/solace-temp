@@ -123,4 +123,54 @@ class BookingValidationTest {
             )
         )
     }
+
+    @Test fun winnerCanBookCoOwnerCampsiteInJointLottery() {
+        val coCampsite = Campsite(id = "co-camp", ownerId = "co-owner")
+        val jointLottery = lottery.copy(
+            coOwnerIds = listOf("co-owner"),
+            campsiteIds = listOf("camp", "co-camp")
+        )
+        assertNull(
+            bookingValidationError(
+                campsite = coCampsite,
+                lottery = jointLottery,
+                entrantId = "winner",
+                checkInMillis = date("2027-05-07"),
+                checkOutMillis = date("2027-05-09"),
+                reservations = emptyList()
+            )
+        )
+    }
+
+    @Test fun rejectsNonMemberCampsitesInJointLottery() {
+        val jointLottery = lottery.copy(
+            coOwnerIds = listOf("co-owner"),
+            campsiteIds = listOf("camp", "co-camp")
+        )
+        val outsiderSiteInList = Campsite(id = "co-camp", ownerId = "stranger")
+        assertEquals(
+            "This campsite is not part of the selected lottery.",
+            bookingValidationError(
+                campsite = outsiderSiteInList,
+                lottery = jointLottery,
+                entrantId = "winner",
+                checkInMillis = date("2027-05-07"),
+                checkOutMillis = date("2027-05-09"),
+                reservations = emptyList()
+            )
+        )
+
+        val coOwnerUnlistedSite = Campsite(id = "unlisted-camp", ownerId = "co-owner")
+        assertEquals(
+            "This campsite is not part of the selected lottery.",
+            bookingValidationError(
+                campsite = coOwnerUnlistedSite,
+                lottery = jointLottery,
+                entrantId = "winner",
+                checkInMillis = date("2027-05-07"),
+                checkOutMillis = date("2027-05-09"),
+                reservations = emptyList()
+            )
+        )
+    }
 }

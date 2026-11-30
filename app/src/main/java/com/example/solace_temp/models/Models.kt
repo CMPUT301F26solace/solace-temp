@@ -124,7 +124,9 @@ data class Campsite(
  * @property id The unique identifier for the lottery.
  * @property name The name of the lottery.
  * @property campsiteIds The list of campsite IDs associated with this lottery.
- * @property ownerId The device ID of the owner running the lottery.
+ * @property ownerId The device ID of the lead owner who created and runs the lottery.
+ * @property coOwnerIds Device IDs of participating co-owners who accepted an invite and added campsites.
+ * @property invitedOwnerIds Device IDs of campsite owners with pending invitations to join this lottery.
  * @property registrationStartMillis The start timestamp for waitlist registration in milliseconds.
  * @property registrationEndMillis The end timestamp for waitlist registration in milliseconds.
  * @property registrationStart The start date for waitlist registration.
@@ -145,6 +147,8 @@ data class Lottery(
     val name: String = "Default Lottery",
     val campsiteIds: List<String> = emptyList(), // Supports single or multiple campsites (US 02.04.02)
     val ownerId: String = "",
+    val coOwnerIds: List<String> = emptyList(),
+    val invitedOwnerIds: List<String> = emptyList(),
     val registrationStartMillis: Long? = null,
     val registrationEndMillis: Long? = null,
     val registrationStart: String = "2026-10-01",
@@ -161,7 +165,19 @@ data class Lottery(
     val waitlistJoinedAtMillis: Map<String, Long> = emptyMap(),
     val invitedWinnerIds: List<String> = emptyList(),
     val isDrawn: Boolean = false
-)
+) {
+    /**
+     * Returns true if [userId] is the lead owner or a participating co-owner of this lottery.
+     */
+    fun isManagedBy(userId: String): Boolean =
+        userId.isNotBlank() && (ownerId == userId || userId in coOwnerIds)
+
+    /**
+     * Returns all distinct non-blank owner IDs participating in this lottery (lead owner first).
+     */
+    fun allOwnerIds(): List<String> =
+        (listOf(ownerId) + coOwnerIds).filter { it.isNotBlank() }.distinct()
+}
 
 /**
  * Enum defining the status of a reservation.

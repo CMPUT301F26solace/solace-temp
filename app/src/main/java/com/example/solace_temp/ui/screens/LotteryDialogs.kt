@@ -70,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -78,8 +79,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.solace_temp.data.AppRepository
+import com.example.solace_temp.models.AccountStatus
 import com.example.solace_temp.models.Campsite
 import com.example.solace_temp.models.Lottery
+import com.example.solace_temp.models.Profile
+import com.example.solace_temp.models.UserRole
 import com.example.solace_temp.ui.components.LocalReduceMotion
 import com.example.solace_temp.ui.theme.CardSurface
 import com.example.solace_temp.ui.theme.ErrorRed
@@ -128,6 +132,7 @@ private fun lotteryFieldColors() = OutlinedTextFieldDefaults.colors(
 private fun AnimatedCampsiteToggleRow(
     label: String,
     checked: Boolean,
+    modifier: Modifier = Modifier,
     onToggle: () -> Unit
 ) {
     val reduceMotion = LocalReduceMotion.current
@@ -155,7 +160,7 @@ private fun AnimatedCampsiteToggleRow(
     val travelPx = with(LocalDensity.current) { 18.dp.toPx() }
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(SolaceTokens.RadiusMD))
             .background(rowBgColor)
@@ -334,6 +339,7 @@ fun EditLotteryDialog(
     onSuccess: () -> Unit
 ) {
     val profile by repository.currentProfile.collectAsState()
+    val profiles by repository.profiles.collectAsState()
     val campsites by repository.campsites.collectAsState()
     val lotteries by repository.lotteries.collectAsState()
 
@@ -345,6 +351,8 @@ fun EditLotteryDialog(
     var regEndMillis by remember(lottery) { mutableStateOf(lottery.registrationEndMillis) }
     var bookingStartMillis by remember(lottery) { mutableStateOf(lottery.bookingStartMillis) }
     var bookingEndMillis by remember(lottery) { mutableStateOf(lottery.bookingEndMillis) }
+    var ownerSearchQuery by remember(lottery.id) { mutableStateOf("") }
+    var selectedInviteOwnerIds by remember(lottery.id) { mutableStateOf<List<String>>(emptyList()) }
 
     var showRegRangeDialog by remember { mutableStateOf(false) }
     var showRegEndSingleDialog by remember { mutableStateOf(false) }
@@ -354,12 +362,19 @@ fun EditLotteryDialog(
     var feedbackIsError by remember { mutableStateOf(false) }
     var isSuccessState by remember { mutableStateOf(false) }
 
+    val profilesById = remember(profiles) { profiles.associateBy { it.deviceId } }
+    val partnerCampsites = campsites.filter { site ->
+        site.id in lottery.campsiteIds &&
+            site.ownerId != lottery.ownerId &&
+            site.ownerId in lottery.coOwnerIds
+    }
+    val partnerCampsiteIds = partnerCampsites.map { it.id }
+
     val ownerCampsites = campsites.filter {
         (profile.deviceId.isNotBlank() && it.ownerId == profile.deviceId) ||
-            lotteries.find { lot -> lot.id == lottery.id }?.ownerId == it.ownerId ||
-            lottery.campsiteIds.contains(it.id)
+            it.ownerId == lottery.ownerId
     }.ifEmpty {
-        campsites.filter { lottery.campsiteIds.contains(it.id) }
+        campsites.filter { lottery.campsiteIds.contains(it.id) && it.id !in partnerCampsiteIds }
     }
     val availableOwnerCampsites = ownerCampsites.filter { site ->
         selectedCampsiteIds.contains(site.id) || !lotteries.any { lot ->
@@ -368,9 +383,26 @@ fun EditLotteryDialog(
                 getLotteryStatus(lot, site) != "N/A"
         }
     }
-    val activeCampsites = availableOwnerCampsites.filter { selectedCampsiteIds.contains(it.id) }
+    val effectiveSelectedIds = remember(selectedCampsiteIds, partnerCampsiteIds) {
+        (selectedCampsiteIds + partnerCampsiteIds).distinct()
+    }
+    val activeCampsites = campsites.filter { it.id in effectiveSelectedIds }
     val totalMaxGuests = activeCampsites.sumOf { it.maxOccupancy }
     val status = getLotteryStatus(lottery, activeCampsites.firstOrNull())
+
+    val eligibleCoOwners = remember(profiles, lottery.ownerId, lottery.coOwnerIds, lottery.invitedOwnerIds) {
+        profiles.filter {
+            it.deviceId.isNotBlank() &&
+                it.deviceId != lottery.ownerId &&
+                it.deviceId !in lottery.coOwnerIds &&
+                it.deviceId !in lottery.invitedOwnerIds &&
+                it.role == UserRole.CAMPSITE_OWNER &&
+                it.accountStatus == AccountStatus.ACTIVE
+        }
+    }
+    val canInviteMoreOwners = !lottery.isDrawn &&
+        (lottery.registrationEndMillis == null || lottery.registrationEndMillis > System.currentTimeMillis()) &&
+        (profile.deviceId == lottery.ownerId || (profile.isAdmin && profile.role == UserRole.ADMIN))
 
     val fieldShape = RoundedCornerShape(SolaceTokens.RadiusMD)
     val fieldColors = lotteryFieldColors()
@@ -585,18 +617,38 @@ fun EditLotteryDialog(
                                     color = Neutral900
                                 )
                                 availableOwnerCampsites.forEach { site ->
-                                    val isSelected = selectedCampsiteIds.contains(site.id)
+                                    val isSelected = effectiveSelectedIds.contains(site.id)
                                     AnimatedCampsiteToggleRow(
                                         label = "${site.name} (Max Guests: ${site.maxOccupancy})",
                                         checked = isSelected,
                                         onToggle = {
                                             selectedCampsiteIds = if (isSelected) {
-                                                if (selectedCampsiteIds.size > 1) selectedCampsiteIds - site.id else selectedCampsiteIds
+                                                if (effectiveSelectedIds.size > 1) {
+                                                    effectiveSelectedIds - site.id
+                                                } else {
+                                                    effectiveSelectedIds
+                                                }
                                             } else {
-                                                selectedCampsiteIds + site.id
+                                                effectiveSelectedIds + site.id
                                             }
                                         }
                                     )
+                                }
+                                if (partnerCampsites.isNotEmpty()) {
+                                    Text(
+                                        "Co-Owner Campsites (Preserved):",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Neutral700
+                                    )
+                                    partnerCampsites.forEach { site ->
+                                        val ownerName = profilesById[site.ownerId]?.name?.ifBlank { null } ?: site.ownerId
+                                        Text(
+                                            "• ${site.name} · Host: $ownerName (Max Guests: ${site.maxOccupancy})",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Neutral700
+                                        )
+                                    }
                                 }
                                 TabularText(
                                     text = "Total Max Guest Capacity: $totalMaxGuests",
@@ -605,6 +657,28 @@ fun EditLotteryDialog(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
+                        }
+
+                        if (canInviteMoreOwners) {
+                            InviteCoOwnersSection(
+                                eligibleOwners = eligibleCoOwners,
+                                selectedOwnerIds = selectedInviteOwnerIds,
+                                searchQuery = ownerSearchQuery,
+                                onSearchQueryChange = { ownerSearchQuery = it },
+                                onToggleOwner = { ownerId ->
+                                    selectedInviteOwnerIds = if (ownerId in selectedInviteOwnerIds) {
+                                        selectedInviteOwnerIds - ownerId
+                                    } else {
+                                        selectedInviteOwnerIds + ownerId
+                                    }
+                                },
+                                participatingCoOwners = lottery.coOwnerIds.map { id ->
+                                    profilesById[id]?.name?.ifBlank { null } ?: id
+                                },
+                                pendingInviteNames = lottery.invitedOwnerIds.map { id ->
+                                    profilesById[id]?.name?.ifBlank { null } ?: id
+                                }
+                            )
                         }
 
                         // Section 3: Registration Window
@@ -753,7 +827,7 @@ fun EditLotteryDialog(
                                         feedbackIsError = false
                                         val updated = lottery.copy(
                                             name = lotteryName.trim(),
-                                            campsiteIds = selectedCampsiteIds,
+                                            campsiteIds = effectiveSelectedIds,
                                             maxWinners = parsedWinners,
                                             waitlistCapacity = parsedCapacity,
                                             registrationStartMillis = regStartMillis,
@@ -768,7 +842,22 @@ fun EditLotteryDialog(
                                         repository.updateLottery(updated) { result ->
                                             result.fold(
                                                 onSuccess = {
-                                                    isSuccessState = true
+                                                    if (selectedInviteOwnerIds.isNotEmpty()) {
+                                                        repository.inviteOwnersToLottery(
+                                                            updated.id,
+                                                            selectedInviteOwnerIds
+                                                        ) { inviteResult ->
+                                                            inviteResult.fold(
+                                                                onSuccess = { isSuccessState = true },
+                                                                onFailure = { err ->
+                                                                    feedbackIsError = true
+                                                                    feedbackMsg = "Lottery saved, but inviting co-owners failed: ${err.message}"
+                                                                }
+                                                            )
+                                                        }
+                                                    } else {
+                                                        isSuccessState = true
+                                                    }
                                                 },
                                                 onFailure = { err ->
                                                     feedbackIsError = true
@@ -881,6 +970,7 @@ fun CreateLotteryDialog(
     onSuccess: (String) -> Unit
 ) {
     val profile by repository.currentProfile.collectAsState()
+    val profiles by repository.profiles.collectAsState()
     val lotteries by repository.lotteries.collectAsState()
     val campsites by repository.campsites.collectAsState()
     var lotteryName by remember { mutableStateOf("${campsite.name} Lottery") }
@@ -890,10 +980,22 @@ fun CreateLotteryDialog(
     var regEndMillis by remember { mutableStateOf<Long?>(null) }
     var bookingStartMillis by remember { mutableStateOf<Long?>(null) }
     var bookingEndMillis by remember { mutableStateOf<Long?>(null) }
+    var ownerSearchQuery by remember { mutableStateOf("") }
+    var selectedInviteOwnerIds by remember { mutableStateOf<List<String>>(emptyList()) }
     var showRegDateDialog by remember { mutableStateOf(false) }
     var showBookingDateDialog by remember { mutableStateOf(false) }
     var feedbackMsg by remember { mutableStateOf("") }
     var feedbackIsError by remember { mutableStateOf(false) }
+
+    val leadOwnerId = profile.deviceId.ifBlank { campsite.ownerId }
+    val eligibleCoOwners = remember(profiles, leadOwnerId) {
+        profiles.filter {
+            it.deviceId.isNotBlank() &&
+                it.deviceId != leadOwnerId &&
+                it.role == UserRole.CAMPSITE_OWNER &&
+                it.accountStatus == AccountStatus.ACTIVE
+        }
+    }
 
     val ownerCampsites = campsites.filter {
         (profile.deviceId.isNotBlank() && it.ownerId == profile.deviceId) || it.ownerId == campsite.ownerId
@@ -1111,6 +1213,21 @@ fun CreateLotteryDialog(
                         }
                     }
 
+                    // Section 2B: Optional Co-Owner Collaboration Invitations
+                    InviteCoOwnersSection(
+                        eligibleOwners = eligibleCoOwners,
+                        selectedOwnerIds = selectedInviteOwnerIds,
+                        searchQuery = ownerSearchQuery,
+                        onSearchQueryChange = { ownerSearchQuery = it },
+                        onToggleOwner = { ownerId ->
+                            selectedInviteOwnerIds = if (ownerId in selectedInviteOwnerIds) {
+                                selectedInviteOwnerIds - ownerId
+                            } else {
+                                selectedInviteOwnerIds + ownerId
+                            }
+                        }
+                    )
+
                     // Section 3: Registration Window with clear validation state
                     WindowStatusSectionCard(
                         title = "Registration Window",
@@ -1246,24 +1363,49 @@ fun CreateLotteryDialog(
                                 }
                                 else -> {
                                     feedbackIsError = false
-                                    repository.createLottery(
-                                        Lottery(
-                                            name = lotteryName.trim(),
-                                            campsiteIds = selectedCampsiteIds,
-                                            ownerId = profile.deviceId,
-                                            maxWinners = parsedWinners,
-                                            waitlistCapacity = parsedCapacity,
-                                            registrationStartMillis = regStartMillis,
-                                            registrationEndMillis = regEndMillis,
-                                            registrationStart = formatDateMillis(regStartMillis),
-                                            registrationEnd = formatDateMillis(regEndMillis),
-                                            bookingStartMillis = bookingStartMillis,
-                                            bookingEndMillis = bookingEndMillis,
-                                            bookingStart = formatDateMillis(bookingStartMillis),
-                                            bookingEnd = formatDateMillis(bookingEndMillis)
-                                        )
+                                    val draftLottery = Lottery(
+                                        name = lotteryName.trim(),
+                                        campsiteIds = selectedCampsiteIds,
+                                        ownerId = leadOwnerId,
+                                        maxWinners = parsedWinners,
+                                        waitlistCapacity = parsedCapacity,
+                                        registrationStartMillis = regStartMillis,
+                                        registrationEndMillis = regEndMillis,
+                                        registrationStart = formatDateMillis(regStartMillis),
+                                        registrationEnd = formatDateMillis(regEndMillis),
+                                        bookingStartMillis = bookingStartMillis,
+                                        bookingEndMillis = bookingEndMillis,
+                                        bookingStart = formatDateMillis(bookingStartMillis),
+                                        bookingEnd = formatDateMillis(bookingEndMillis)
                                     )
-                                    onSuccess("Lottery registration period and winners saved successfully!")
+                                    repository.createLottery(draftLottery) { createResult ->
+                                        createResult.fold(
+                                            onSuccess = { created ->
+                                                if (selectedInviteOwnerIds.isNotEmpty()) {
+                                                    repository.inviteOwnersToLottery(
+                                                        created.id,
+                                                        selectedInviteOwnerIds
+                                                    ) { inviteResult ->
+                                                        inviteResult.fold(
+                                                            onSuccess = {
+                                                                onSuccess("Lottery registration period and co-owner invites saved successfully!")
+                                                            },
+                                                            onFailure = { err ->
+                                                                feedbackIsError = true
+                                                                feedbackMsg = "Lottery created, but inviting co-owners failed: ${err.message}"
+                                                            }
+                                                        )
+                                                    }
+                                                } else {
+                                                    onSuccess("Lottery registration period and winners saved successfully!")
+                                                }
+                                            },
+                                            onFailure = { err ->
+                                                feedbackIsError = true
+                                                feedbackMsg = "Error creating lottery: ${err.message}"
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -1322,6 +1464,115 @@ fun CreateLotteryDialog(
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 DateRangePicker(state = dateState, modifier = Modifier.fillMaxWidth().height(450.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun InviteCoOwnersSection(
+    eligibleOwners: List<Profile>,
+    selectedOwnerIds: List<String>,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    onToggleOwner: (String) -> Unit,
+    participatingCoOwners: List<String> = emptyList(),
+    pendingInviteNames: List<String> = emptyList()
+) {
+    val filteredOwners = remember(eligibleOwners, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            eligibleOwners
+        } else {
+            eligibleOwners.filter { owner ->
+                owner.name.contains(q, ignoreCase = true) ||
+                    owner.email.contains(q, ignoreCase = true) ||
+                    owner.deviceId.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
+    Surface(
+        shape = SolaceInnerCardShape,
+        color = Neutral50,
+        border = solaceCardBorder(),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(SolaceTokens.SpaceMD),
+            verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceSM)
+        ) {
+            Text(
+                text = "Invite Co-Owners (Optional)",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Neutral900
+            )
+            Text(
+                text = "Invite other campsite owners so they can add their campsites to this lottery.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Neutral600
+            )
+            if (participatingCoOwners.isNotEmpty()) {
+                Text(
+                    text = "Participating Co-Owners: ${participatingCoOwners.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = StatusActiveGreen
+                )
+            }
+            if (pendingInviteNames.isNotEmpty()) {
+                Text(
+                    text = "Pending Invites: ${pendingInviteNames.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Neutral700
+                )
+            }
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchQueryChange,
+                label = { Text("Search campsite owners") },
+                placeholder = { Text("Name, email, or device ID") },
+                singleLine = true,
+                shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                colors = lotteryFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("coowner_invite_search")
+            )
+
+            if (eligibleOwners.isEmpty()) {
+                Text(
+                    text = "No other campsite owners available to invite.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Neutral600
+                )
+            } else if (filteredOwners.isEmpty()) {
+                Text(
+                    text = "No campsite owners match \"$searchQuery\".",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Neutral600
+                )
+            } else {
+                filteredOwners.forEach { owner ->
+                    val displayName = owner.name.ifBlank { owner.deviceId }
+                    val detail = owner.email.ifBlank { owner.deviceId }
+                    AnimatedCampsiteToggleRow(
+                        label = "$displayName ($detail)",
+                        checked = owner.deviceId in selectedOwnerIds,
+                        modifier = Modifier.testTag("invite_owner_toggle_${owner.deviceId}"),
+                        onToggle = { onToggleOwner(owner.deviceId) }
+                    )
+                }
+            }
+
+            if (selectedOwnerIds.isNotEmpty()) {
+                Text(
+                    text = "${selectedOwnerIds.size} co-owner(s) selected to invite",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SolaceRed
+                )
             }
         }
     }

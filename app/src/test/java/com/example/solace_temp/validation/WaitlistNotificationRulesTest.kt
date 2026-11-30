@@ -119,4 +119,33 @@ class WaitlistNotificationRulesTest {
     fun previewKeepsMessageOnOneLine() {
         assertEquals("Line one line two", WaitlistNotificationRules.preview("Line one\n\nline two"))
     }
+
+    @Test
+    fun coOwnerCanSendWaitlistNotification() {
+        val joint = lottery.copy(coOwnerIds = listOf("co-owner"))
+        assertNull(
+            WaitlistNotificationRules.sendError(
+                joint,
+                "co-owner",
+                "Reminder",
+                "Bring bear spray.",
+                listOf("entrant-1")
+            )
+        )
+    }
+
+    @Test
+    fun pendingInvitedOwnerCannotSendBeforeAccepting() {
+        val invited = lottery.copy(invitedOwnerIds = listOf("invited-owner"))
+        assertEquals(
+            "Only the lottery owner can notify its waitlist.",
+            WaitlistNotificationRules.sendError(
+                invited,
+                "invited-owner",
+                "Reminder",
+                "Bring bear spray.",
+                listOf("entrant-1")
+            )
+        )
+    }
 }
