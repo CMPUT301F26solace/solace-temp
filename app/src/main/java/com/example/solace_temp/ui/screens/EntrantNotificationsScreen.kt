@@ -6,6 +6,7 @@
  */
 package com.example.solace_temp.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,10 +15,21 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import com.example.solace_temp.data.AppRepository
 import com.example.solace_temp.models.AppNotification
+import com.example.solace_temp.ui.theme.CardSurface
+import com.example.solace_temp.ui.theme.Neutral600
+import com.example.solace_temp.ui.theme.Neutral700
+import com.example.solace_temp.ui.theme.Neutral900
+import com.example.solace_temp.ui.theme.OwnerBackground
+import com.example.solace_temp.ui.theme.SolaceCardShape
+import com.example.solace_temp.ui.theme.SolaceRed
+import com.example.solace_temp.ui.theme.SolaceRedSoft
+import com.example.solace_temp.ui.theme.SolaceTokens
+import com.example.solace_temp.ui.theme.solaceCardBorder
+import com.example.solace_temp.ui.theme.solaceCardElevation
 import kotlinx.coroutines.launch
 
 /**
@@ -60,7 +72,16 @@ fun EntrantNotificationsScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Notifications", fontWeight = FontWeight.Bold) }) },
+        containerColor = OwnerBackground,
+        topBar = {
+            TopAppBar(
+                title = { Text("Notifications", fontWeight = FontWeight.Bold, color = Neutral900) },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = OwnerBackground,
+                    titleContentColor = Neutral900
+                )
+            )
+        },
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         modifier = modifier
     ) { innerPadding ->
@@ -68,23 +89,25 @@ fun EntrantNotificationsScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(OwnerBackground)
                     .padding(innerPadding),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "No notifications yet.",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = Neutral700
                 )
             }
         } else {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(OwnerBackground)
                     .padding(innerPadding)
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(vertical = 12.dp)
+                    .padding(horizontal = SolaceTokens.SpaceLG),
+                verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceMD),
+                contentPadding = PaddingValues(vertical = SolaceTokens.SpaceMD)
             ) {
                 items(userNotifications, key = { it.id }) { item ->
                     NotificationCard(
@@ -143,49 +166,59 @@ private fun NotificationCard(
     onAccept: () -> Unit,
     onDecline: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = if (notification.isLotteryWin)
-            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-        else
-            MaterialTheme.colorScheme.surfaceVariant,
+    Card(
+        shape = SolaceCardShape,
+        colors = CardDefaults.cardColors(
+            containerColor = if (notification.isLotteryWin) SolaceRedSoft else CardSurface
+        ),
+        border = solaceCardBorder(),
+        elevation = solaceCardElevation(),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp)) {
+        Column(modifier = Modifier.padding(SolaceTokens.SpaceLG)) {
             Text(
                 text = notification.title,
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                color = Neutral900
             )
             Text(
                 text = notification.timestamp,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = Neutral600
             )
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(SolaceTokens.SpaceSM))
             Text(
                 text = notification.message,
-                style = MaterialTheme.typography.bodyMedium
+                style = MaterialTheme.typography.bodyMedium,
+                color = Neutral700
             )
 
             // Show accept/decline action buttons if user won the lottery
             if (notification.isLotteryWin) {
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(SolaceTokens.SpaceMD))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceSM)
                 ) {
                     Button(
                         onClick = onAccept,
+                        shape = RoundedCornerShape(SolaceTokens.RadiusMD),
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
+                            containerColor = SolaceRed,
+                            contentColor = Color.White
                         )
                     ) {
                         Text("Accept Reservation")
                     }
                     OutlinedButton(
                         onClick = onDecline,
+                        shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                        border = solaceCardBorder(),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = Neutral900
+                        ),
                         modifier = Modifier.weight(1f)
                     ) {
                         Text("Decline")
