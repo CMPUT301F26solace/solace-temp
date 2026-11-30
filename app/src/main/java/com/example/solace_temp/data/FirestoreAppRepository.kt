@@ -48,6 +48,7 @@ import com.example.solace_temp.validation.WaitlistNotificationRules
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.storage.FirebaseStorage
 import java.util.concurrent.ConcurrentHashMap
@@ -81,8 +82,10 @@ import kotlin.coroutines.resume
  */
 class FirestoreAppRepository(context: Context) : AppRepository {
 
+    private val appContext = context.applicationContext
+
     /** Instance of Firebase Firestore used for database operations. */
-    private val reviewResolver = context.applicationContext.contentResolver
+    private val reviewResolver = appContext.contentResolver
     private val db = FirebaseFirestore.getInstance()
 
     /** 
@@ -1162,7 +1165,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                         photoUrl = photoUrl
                     ))
                     transaction.set(rating, mapOf("entrantId" to deviceId, "campsiteId" to campsiteId, "score" to stars),
-                        com.google.firebase.firestore.SetOptions.merge())
+                        SetOptions.merge())
                     transaction.update(site, mapOf("rating" to newAverage, "ratingCount" to newCount))
                     true
                 }.await()
@@ -1331,44 +1334,49 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     }
 
     override fun setProfilePhoto(image: Uri?, onResult: (Result<Unit>) -> Unit) {
-        val storage = FirebaseStorage.getInstance()
-        val photoFolder = "profile-images/$deviceId/"
         val profileRef = db.collection("profiles").document(deviceId)
+
         fun saveUrl(url: String?) {
-            db.runTransaction { transaction ->
-                val snapshot = transaction.get(profileRef)
-                check(snapshot.exists()) { "Profile is unavailable." }
-                val previous = snapshot.getString("profileImageUrl")
-                transaction.update(profileRef, "profileImageUrl", url)
-                previous
-            }.addOnSuccessListener { previous ->
-                if (previous != null && previous != url) {
-                    runCatching {
-                        val oldPhoto = storage.getReferenceFromUrl(previous)
-                        if (oldPhoto.path.trimStart('/').startsWith(photoFolder)) {
-                            oldPhoto.delete().addOnFailureListener {
-                                Log.w("FirestoreRepo", "Could not clean up previous profile photo", it)
-                            }
+            val updatedProfile = _currentProfile.value.copy(profileImageUrl = url)
+            profileRef.set(updatedProfile, SetOptions.merge())
+                .addOnSuccessListener {
+                    isProfileDeleted = false
+                    _currentProfile.update { it.copy(profileImageUrl = url) }
+                    _profiles.update { list ->
+                        val current = _currentProfile.value
+                        if (list.any { it.deviceId == deviceId }) {
+                            list.map { if (it.deviceId == deviceId) it.copy(profileImageUrl = url) else it }
+                        } else {
+                            list + current
                         }
                     }
+                    onResult(Result.success(Unit))
                 }
-                onResult(Result.success(Unit))
-            }.addOnFailureListener { onResult(Result.failure(it)) }
+                .addOnFailureListener { error ->
+                    Log.e("FirestoreRepo", "Failed to save profile photo URL", error)
+                    onResult(Result.failure(error))
+                }
         }
 
         if (image == null) {
             saveUrl(null)
             return
         }
-        val photo = storage.reference.child(photoFolder + UUID.randomUUID().toString())
-        photo.putFile(image).continueWithTask { upload ->
-            if (!upload.isSuccessful) throw (upload.exception ?: IllegalStateException("Photo upload failed."))
-            photo.downloadUrl
-        }.addOnSuccessListener { saveUrl(it.toString()) }
-            .addOnFailureListener {
-                photo.delete()
-                onResult(Result.failure(it))
-            }
+
+        repoScope.launch(Dispatchers.Main) {
+            val uploadResult = CloudinaryUploadClient.uploadImage(
+                context = appContext,
+                imageUri = image,
+                folder = "solace_profiles"
+            )
+            uploadResult.fold(
+                onSuccess = { secureUrl -> saveUrl(secureUrl) },
+                onFailure = { error ->
+                    Log.e("FirestoreRepo", "Profile photo upload failed", error)
+                    onResult(Result.failure(error))
+                }
+            )
+        }
     }
 
     /** Updates the profile information in Firestore. */
@@ -1514,7 +1522,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     }
 
     /**
-     * Uploads a campsite image file/media URI to Firebase Storage and returns the public download URL.
+     * Uploads a campsite image file/media URI to Cloudinary and returns the public secure URL.
      * @param campsiteId The ID of the campsite.
      * @param imageUri The Uri of the local image file to upload.
      * @param onResult Callback receiving Result with the download URL String on success or Throwable on failure.
@@ -1524,29 +1532,16 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         imageUri: Uri,
         onResult: (Result<String>) -> Unit
     ) {
-        try {
-            val storageRef = FirebaseStorage.getInstance()
-                .reference.child("campsites/${campsiteId}_${System.currentTimeMillis()}.jpg")
-            storageRef.putFile(imageUri)
-                .continueWithTask { task ->
-                    if (!task.isSuccessful) {
-                        task.exception?.let { throw it }
-                    }
-                    storageRef.downloadUrl
-                }
-                .addOnCompleteListener { task ->
-                    if (task.isSuccessful && task.result != null) {
-                        val downloadUrl = task.result.toString()
-                        onResult(Result.success(downloadUrl))
-                    } else {
-                        val exc = task.exception ?: Exception("Failed to get image download URL")
-                        Log.e("FirestoreRepo", "Image upload failed", exc)
-                        onResult(Result.failure(exc))
-                    }
-                }
-        } catch (e: Exception) {
-            Log.e("FirestoreRepo", "Image upload exception", e)
-            onResult(Result.failure(e))
+        repoScope.launch(Dispatchers.Main) {
+            val result = CloudinaryUploadClient.uploadImage(
+                context = appContext,
+                imageUri = imageUri,
+                folder = "solace_campsites"
+            )
+            result.onFailure { exc ->
+                Log.e("FirestoreRepo", "Campsite image upload failed", exc)
+            }
+            onResult(result)
         }
     }
 

@@ -162,7 +162,8 @@ object CloudinaryUploadClient {
         imageUri: Uri,
         cloudName: String = BuildConfig.CLOUDINARY_CLOUD_NAME,
         uploadPreset: String = BuildConfig.CLOUDINARY_UPLOAD_PRESET,
-        client: OkHttpClient = defaultClient
+        client: OkHttpClient = defaultClient,
+        folder: String = CHAT_FOLDER
     ): Result<String> = withContext(Dispatchers.IO) {
         if (cloudName.isBlank() || uploadPreset.isBlank()) {
             return@withContext Result.failure(
@@ -175,7 +176,7 @@ object CloudinaryUploadClient {
             val requestBody = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("upload_preset", uploadPreset)
-                .addFormDataPart("folder", CHAT_FOLDER)
+                .addFormDataPart("folder", folder.ifBlank { CHAT_FOLDER })
                 .addFormDataPart(
                     "file",
                     "chat_${System.currentTimeMillis()}.jpg",

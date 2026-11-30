@@ -1419,7 +1419,18 @@ object MockAppRepository : AppRepository {
 
     /** Updates the mock user profile. */
     override fun setProfilePhoto(image: Uri?, onResult: (Result<Unit>) -> Unit) {
-        _currentProfile.update { it.copy(profileImageUrl = image?.toString()) }
+        val url = image?.toString()
+        _currentProfile.update { it.copy(profileImageUrl = url) }
+        val current = _currentProfile.value
+        if (current.deviceId.isNotBlank()) {
+            _profiles.update { list ->
+                if (list.any { it.deviceId == current.deviceId }) {
+                    list.map { if (it.deviceId == current.deviceId) it.copy(profileImageUrl = url) else it }
+                } else {
+                    list + current
+                }
+            }
+        }
         onResult(Result.success(Unit))
     }
 
