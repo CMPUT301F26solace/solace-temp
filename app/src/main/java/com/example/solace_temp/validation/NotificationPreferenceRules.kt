@@ -27,7 +27,7 @@ object NotificationPreferenceRules {
     ): List<AppNotification> {
         if (!profile.receiveNotifications) return emptyList()
         return notifications.filter {
-            (it.isLotteryWin || it.broadcastId.isNotBlank()) &&
+            (it.isLotteryWin || it.broadcastId.isNotBlank() || it.reservationConfirmationId.isNotBlank()) &&
                 !it.isSeen &&
                 it.id !in alreadyHandled
         }
