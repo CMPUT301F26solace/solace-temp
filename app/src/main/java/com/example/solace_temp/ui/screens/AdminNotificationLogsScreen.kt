@@ -64,7 +64,7 @@ fun AdminNotificationLogsScreen(
     var selectedLogDetail by remember { mutableStateOf<SystemNotificationLog?>(null) }
 
     // Access Restriction: Only authenticated users with verified administrator permissions
-    val isAuthorizedAdmin = profile.isAdmin || profile.role == UserRole.ADMIN
+    val isAuthorizedAdmin = profile.isAdmin && profile.role == UserRole.ADMIN
 
     Scaffold(
         topBar = {

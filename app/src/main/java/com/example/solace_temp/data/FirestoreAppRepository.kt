@@ -13,8 +13,12 @@ package com.example.solace_temp.data
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.example.solace_temp.models.AccountStatus
 import com.example.solace_temp.models.AdminAuditAccessLog
+import com.example.solace_temp.models.AdminCampsiteDeletionLog
 import com.example.solace_temp.models.AdminImageRemovalLog
+import com.example.solace_temp.models.AdminOwnerRemovalLog
+import com.example.solace_temp.models.AdminProfileRemovalLog
 import com.example.solace_temp.models.AdminRatingRemovalLog
 import com.example.solace_temp.models.AppNotification
 import com.example.solace_temp.models.BroadcastNotification
@@ -41,8 +45,13 @@ import com.example.solace_temp.ui.screens.isCampsiteAvailableForLottery
 import com.example.solace_temp.validation.WaitingListException
 import com.example.solace_temp.validation.WaitingListRules
 import com.example.solace_temp.validation.WaitlistNotificationRules
+import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.WriteBatch
 import com.google.firebase.storage.FirebaseStorage
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -73,8 +82,10 @@ import kotlin.coroutines.resume
  */
 class FirestoreAppRepository(context: Context) : AppRepository {
 
+    private val appContext = context.applicationContext
+
     /** Instance of Firebase Firestore used for database operations. */
-    private val reviewResolver = context.applicationContext.contentResolver
+    private val reviewResolver = appContext.contentResolver
     private val db = FirebaseFirestore.getInstance()
 
     /** 
@@ -138,79 +149,122 @@ class FirestoreAppRepository(context: Context) : AppRepository {
 
     override val ownerEntrantMessages: StateFlow<List<OwnerEntrantMessage>> = _ownerEntrantMessages.asStateFlow()
 
-    private val _systemNotificationLogs = MutableStateFlow(
-        listOf(
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _allPlatformNotifications = MutableStateFlow<List<Pair<AppNotification, Long>>>(emptyList())
+    private val _allPlatformBroadcasts = MutableStateFlow<List<BroadcastNotification>>(emptyList())
+    private val _notificationsLogError = MutableStateFlow<String?>(null)
+    private val _broadcastsLogError = MutableStateFlow<String?>(null)
+    private val notificationFallbackTimestamps = ConcurrentHashMap<String, Long>()
+
+    override val systemNotificationLogs: StateFlow<List<SystemNotificationLog>> = combine(
+        _allPlatformNotifications,
+        _allPlatformBroadcasts,
+        _profiles,
+        _campsites
+    ) { allNotifs, allBroadcasts, allProfiles, allCampsites ->
+        val profilesById = allProfiles.associateBy { it.deviceId }
+        val campsitesById = allCampsites.associateBy { it.id }
+        val broadcastIds = allBroadcasts.map { it.id }.toSet()
+
+        val broadcastLogs = allBroadcasts.map { broadcast ->
+            val senderProfile = profilesById[broadcast.ownerId]
+            val siteName = broadcast.campsiteName.ifBlank {
+                campsitesById[broadcast.campsiteId]?.name.orEmpty()
+            }
+            val audience = if (broadcast.lotteryName.isNotBlank()) {
+                "Waitlist Entrants (${broadcast.lotteryName})"
+            } else {
+                "Waitlist Entrants"
+            }
             SystemNotificationLog(
-                id = "notif-log-101",
-                senderId = "owner-8F92",
-                senderName = "John Campground Owner",
-                senderRole = UserRole.CAMPSITE_OWNER,
-                recipientIds = listOf("user-101", "user-102", "user-103", "user-104"),
-                targetAudienceGroup = "Waitlist Entrants",
-                campsiteId = "camp-banff-01",
-                campsiteName = "Tunnel Mountain Village I",
-                title = "Tunnel Mountain Draw Results Released",
-                messageBody = "Congratulations to all selected winners! Please check your invitation to confirm booking before the 48-hour deadline.",
-                type = NotificationType.LOTTERY_DRAW,
-                deliveryStatus = NotificationDeliveryStatus.SENT,
-                channel = NotificationChannel.BOTH,
-                timestampMillis = System.currentTimeMillis() - 3600000L * 3
-            ),
-            SystemNotificationLog(
-                id = "notif-log-102",
-                senderId = "owner-9999",
-                senderName = "Sarah Connor",
-                senderRole = UserRole.CAMPSITE_OWNER,
-                recipientIds = listOf("user-201", "user-202"),
-                targetAudienceGroup = "Registered Entrants",
-                campsiteId = "camp-hinton-02",
-                campsiteName = "Hinton-Grande Cache Pines",
-                title = "Weather Advisory & Cookhouse Maintenance",
-                messageBody = "Important update: The outdoor cookhouse will be under maintenance this Friday morning.",
+                id = broadcast.id,
+                senderId = broadcast.ownerId,
+                senderName = senderProfile?.name?.ifBlank { broadcast.ownerId } ?: broadcast.ownerId,
+                senderRole = senderProfile?.role ?: UserRole.CAMPSITE_OWNER,
+                recipientIds = broadcast.recipientIds,
+                targetAudienceGroup = audience,
+                campsiteId = broadcast.campsiteId,
+                campsiteName = siteName,
+                title = broadcast.title,
+                messageBody = broadcast.message,
                 type = NotificationType.OWNER_BROADCAST,
                 deliveryStatus = NotificationDeliveryStatus.SENT,
                 channel = NotificationChannel.IN_APP,
-                timestampMillis = System.currentTimeMillis() - 86400000L * 2
-            ),
-            SystemNotificationLog(
-                id = "notif-log-103",
-                senderId = "admin-sys-01",
-                senderName = "Solace Platform Admin",
-                senderRole = UserRole.ADMIN,
-                recipientIds = listOf("ALL_USERS"),
-                targetAudienceGroup = "All Platform Users",
-                campsiteId = "",
-                campsiteName = "",
-                title = "System Maintenance & Terms Update",
-                messageBody = "Solace platform scheduled maintenance will occur on Sunday between 2:00 AM and 4:00 AM MST.",
-                type = NotificationType.SYSTEM_UPDATE,
-                deliveryStatus = NotificationDeliveryStatus.SENT,
-                channel = NotificationChannel.PUSH_NOTIFICATION,
-                timestampMillis = System.currentTimeMillis() - 86400000L * 4
-            ),
-            SystemNotificationLog(
-                id = "notif-log-104",
-                senderId = "owner-8F92",
-                senderName = "John Campground Owner",
-                senderRole = UserRole.CAMPSITE_OWNER,
-                recipientIds = listOf("user-305"),
-                targetAudienceGroup = "Individual User",
-                campsiteId = "camp-banff-01",
-                campsiteName = "Tunnel Mountain Village I",
-                title = "Reservation Cancellation Notice",
-                messageBody = "Your reservation #res-banff-1001 status changed to CANCELLED.",
-                type = NotificationType.RESERVATION_ALERT,
-                deliveryStatus = NotificationDeliveryStatus.FAILED,
-                channel = NotificationChannel.PUSH_NOTIFICATION,
-                timestampMillis = System.currentTimeMillis() - 86400000L * 6
+                timestampMillis = broadcast.sentAtMillis
             )
-        )
+        }
+
+        val notificationLogs = allNotifs
+            .filter { (notif, _) -> notif.broadcastId.isBlank() || notif.broadcastId !in broadcastIds }
+            .map { (notif, tsMillis) ->
+                val senderId = notif.senderId.ifBlank { "system" }
+                val senderProfile = profilesById[senderId]
+                val senderName = senderProfile?.name?.ifBlank { senderId }
+                    ?: if (senderId == "system") "Solace System" else senderId
+                val senderRole = senderProfile?.role ?: when {
+                    senderId == "system" || notif.id.startsWith("notif-owner-ban-") -> UserRole.ADMIN
+                    else -> UserRole.CAMPSITE_OWNER
+                }
+                val notifType = when {
+                    notif.id.startsWith("notif-owner-ban-") -> NotificationType.SYSTEM_UPDATE
+                    notif.broadcastId.isNotBlank() -> NotificationType.OWNER_BROADCAST
+                    notif.isLotteryWin ||
+                        notif.id.startsWith("notif-lot") ||
+                        notif.id.startsWith("notif-lose-") ||
+                        notif.id.startsWith("notif-coowner-") ||
+                        notif.title.contains("lottery", ignoreCase = true) -> NotificationType.LOTTERY_DRAW
+                    notif.reservationConfirmationId.isNotBlank() ||
+                        notif.id.startsWith("notif-res") ||
+                        notif.id.startsWith("notif-cancel-") ||
+                        notif.id.startsWith("notif-owner-cancel-") ||
+                        notif.title.contains("Reservation", ignoreCase = true) ||
+                        notif.title.contains("Booking", ignoreCase = true) -> NotificationType.RESERVATION_ALERT
+                    else -> NotificationType.SYSTEM_UPDATE
+                }
+                val audienceGroup = when (notifType) {
+                    NotificationType.LOTTERY_DRAW -> if (notif.isLotteryWin) "Lottery Winner" else "Lottery Waitlist"
+                    NotificationType.OWNER_BROADCAST -> "Waitlist Entrants"
+                    NotificationType.RESERVATION_ALERT, NotificationType.SYSTEM_UPDATE -> "Individual User"
+                }
+                val siteName = campsitesById[notif.campsiteId]?.name.orEmpty()
+                SystemNotificationLog(
+                    id = notif.id,
+                    senderId = senderId,
+                    senderName = senderName,
+                    senderRole = senderRole,
+                    recipientIds = listOfNotNull(notif.recipientId.takeIf { it.isNotBlank() }),
+                    targetAudienceGroup = audienceGroup,
+                    campsiteId = notif.campsiteId,
+                    campsiteName = siteName,
+                    title = notif.title,
+                    messageBody = notif.message,
+                    type = notifType,
+                    deliveryStatus = NotificationDeliveryStatus.SENT,
+                    channel = NotificationChannel.IN_APP,
+                    timestampMillis = tsMillis
+                )
+            }
+
+        (broadcastLogs + notificationLogs)
+            .distinctBy { it.id }
+            .sortedByDescending { it.timestampMillis }
+    }.stateIn(
+        scope = repoScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
     )
 
-    override val systemNotificationLogs: StateFlow<List<SystemNotificationLog>> = _systemNotificationLogs.asStateFlow()
-
-    private val _notificationLogsError = MutableStateFlow<String?>(null)
-    override val notificationLogsError: StateFlow<String?> = _notificationLogsError.asStateFlow()
+    override val notificationLogsError: StateFlow<String?> = combine(
+        _notificationsLogError,
+        _broadcastsLogError
+    ) { notifErr, broadcastErr ->
+        notifErr ?: broadcastErr
+    }.stateIn(
+        scope = repoScope,
+        started = SharingStarted.Eagerly,
+        initialValue = null
+    )
 
     /** Mutable flow containing the waitlist notifications this owner has sent. */
     private val _sentBroadcasts = MutableStateFlow<List<BroadcastNotification>>(emptyList())
@@ -219,10 +273,20 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     private val _sentBroadcastsError = MutableStateFlow<String?>(null)
     override val sentBroadcastsError: StateFlow<String?> = _sentBroadcastsError.asStateFlow()
 
-    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-
     private val _adminAuditLogs = MutableStateFlow<List<AdminAuditAccessLog>>(emptyList())
     override val adminAuditLogs: StateFlow<List<AdminAuditAccessLog>> = _adminAuditLogs.asStateFlow()
+
+    private val _adminCampsiteDeletionLogs = MutableStateFlow<List<AdminCampsiteDeletionLog>>(emptyList())
+    override val adminCampsiteDeletionLogs: StateFlow<List<AdminCampsiteDeletionLog>> =
+        _adminCampsiteDeletionLogs.asStateFlow()
+
+    private val _adminProfileRemovalLogs = MutableStateFlow<List<AdminProfileRemovalLog>>(emptyList())
+    override val adminProfileRemovalLogs: StateFlow<List<AdminProfileRemovalLog>> =
+        _adminProfileRemovalLogs.asStateFlow()
+
+    private val _adminOwnerRemovalLogs = MutableStateFlow<List<AdminOwnerRemovalLog>>(emptyList())
+    override val adminOwnerRemovalLogs: StateFlow<List<AdminOwnerRemovalLog>> =
+        _adminOwnerRemovalLogs.asStateFlow()
 
     override fun logAdminAuditAccess(
         adminId: String,
@@ -258,9 +322,16 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         listenToLotteries()
         listenToReservations()
         listenToNotifications()
+        listenToAllNotifications()
         listenToOwnerEntrantMessages()
         listenToSentBroadcasts()
+        listenToAllBroadcasts()
+        listenToCampsiteReviews()
         listenToAdminAuditLogs()
+        listenToAdminCampsiteDeletionLogs()
+        listenToAdminProfileRemovalLogs()
+        listenToAdminOwnerRemovalLogs()
+        listenToAdminRatingRemovalLogs()
     }
 
     /** Sets up a Firestore listener for the current user's profile document. */
@@ -411,53 +482,53 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         }
     }
 
+    private fun parseReservationDoc(doc: DocumentSnapshot): Reservation? = try {
+        doc.toObject(Reservation::class.java)?.let { res ->
+            res.copy(
+                id = res.id.ifBlank { doc.id },
+                bookedDates = res.bookedDates.ifEmpty {
+                    legacyBookingNights(doc.getString("startDate"), doc.getString("endDate"))
+                }
+            )
+        }
+    } catch (e: Exception) {
+        Log.w("FirestoreRepo", "Fallback parsing reservation ${doc.id}", e)
+        val rawStatus = doc.getString("status").orEmpty()
+        val mappedStatus = when (rawStatus.uppercase()) {
+            "CONFIRMED", "ACTIVE" -> ReservationStatus.ACTIVE
+            "CANCELLED" -> ReservationStatus.CANCELLED
+            "INVITED" -> ReservationStatus.INVITED
+            "PAST", "COMPLETED" -> ReservationStatus.PAST
+            "REJECTED" -> ReservationStatus.REJECTED
+            else -> ReservationStatus.ACTIVE
+        }
+        val campsiteId = doc.getString("campsiteId").orEmpty()
+        val campsiteName = doc.getString("campsiteName")
+            ?: _campsites.value.find { it.id == campsiteId }?.name.orEmpty()
+        val bookedDates = (doc.get("bookedDates") as? List<*>)
+            ?.mapNotNull { it as? String }
+            .orEmpty().ifEmpty {
+                legacyBookingNights(doc.getString("startDate"), doc.getString("endDate"))
+            }
+
+        Reservation(
+            id = doc.id,
+            campsiteId = campsiteId,
+            campsiteName = campsiteName,
+            entrantId = doc.getString("entrantId").orEmpty(),
+            ownerId = doc.getString("ownerId").orEmpty(),
+            bookedDates = bookedDates,
+            status = mappedStatus,
+            agreedToRules = doc.getBoolean("agreedToRules") ?: true,
+            cancelledAtMillis = doc.getLong("cancelledAtMillis")
+        )
+    }
+
     /** Sets up a Firestore listener for the reservations collection. */
     private fun listenToReservations() {
         db.collection("reservations").addSnapshotListener { snapshot, error ->
             if (error != null || snapshot == null) return@addSnapshotListener
-            _reservations.value = snapshot.documents.mapNotNull { doc ->
-                try {
-                    doc.toObject(Reservation::class.java)?.let { res ->
-                        res.copy(
-                            id = res.id.ifBlank { doc.id },
-                            bookedDates = res.bookedDates.ifEmpty {
-                                legacyBookingNights(doc.getString("startDate"), doc.getString("endDate"))
-                            }
-                        )
-                    }
-                } catch (e: Exception) {
-                    Log.w("FirestoreRepo", "Fallback parsing reservation ${doc.id}", e)
-                    val rawStatus = doc.getString("status").orEmpty()
-                    val mappedStatus = when (rawStatus.uppercase()) {
-                        "CONFIRMED", "ACTIVE" -> ReservationStatus.ACTIVE
-                        "CANCELLED" -> ReservationStatus.CANCELLED
-                        "INVITED" -> ReservationStatus.INVITED
-                        "PAST", "COMPLETED" -> ReservationStatus.PAST
-                        "REJECTED" -> ReservationStatus.REJECTED
-                        else -> ReservationStatus.ACTIVE
-                    }
-                    val campsiteId = doc.getString("campsiteId").orEmpty()
-                    val campsiteName = doc.getString("campsiteName")
-                        ?: _campsites.value.find { it.id == campsiteId }?.name.orEmpty()
-                    val bookedDates = (doc.get("bookedDates") as? List<*>)
-                        ?.mapNotNull { it as? String }
-                        .orEmpty().ifEmpty {
-                            legacyBookingNights(doc.getString("startDate"), doc.getString("endDate"))
-                        }
-
-                    Reservation(
-                        id = doc.id,
-                        campsiteId = campsiteId,
-                        campsiteName = campsiteName,
-                        entrantId = doc.getString("entrantId").orEmpty(),
-                        ownerId = doc.getString("ownerId").orEmpty(),
-                        bookedDates = bookedDates,
-                        status = mappedStatus,
-                        agreedToRules = doc.getBoolean("agreedToRules") ?: true,
-                        cancelledAtMillis = doc.getLong("cancelledAtMillis")
-                    )
-                }
-            }
+            _reservations.value = snapshot.documents.mapNotNull { doc -> parseReservationDoc(doc) }
         }
     }
 
@@ -470,12 +541,82 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 _notifications.value = snapshot.documents.map { doc ->
                     val parsed = doc.toObject(AppNotification::class.java) ?: AppNotification()
                     val seenFlag = doc.getBoolean("isSeen") ?: doc.getBoolean("seen") ?: parsed.isSeen
+                    val winFlag = doc.getBoolean("isLotteryWin") ?: doc.getBoolean("lotteryWin") ?: parsed.isLotteryWin
                     parsed.copy(
                         id = doc.id,
-                        isSeen = seenFlag
+                        isSeen = seenFlag,
+                        isLotteryWin = winFlag
                     )
                 }
             }
+    }
+
+    /** Sets up a platform-wide Firestore listener on `notifications` for administrative audit logs. */
+    private fun listenToAllNotifications() {
+        db.collection("notifications")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) {
+                    _notificationsLogError.value =
+                        error?.localizedMessage ?: "Could not load notification logs."
+                    return@addSnapshotListener
+                }
+                _notificationsLogError.value = null
+                _allPlatformNotifications.value = snapshot.documents.map { doc ->
+                    val parsed = doc.toObject(AppNotification::class.java) ?: AppNotification()
+                    val seenFlag = doc.getBoolean("isSeen") ?: doc.getBoolean("seen") ?: parsed.isSeen
+                    val winFlag = doc.getBoolean("isLotteryWin") ?: doc.getBoolean("lotteryWin") ?: parsed.isLotteryWin
+                    val notif = parsed.copy(
+                        id = doc.id,
+                        isSeen = seenFlag,
+                        isLotteryWin = winFlag
+                    )
+                    notif to resolveNotificationTimestampMillis(doc, notif)
+                }
+            }
+    }
+
+    private fun resolveNotificationTimestampMillis(doc: DocumentSnapshot, notif: AppNotification): Long {
+        val explicitMillis = doc.getLong("timestampMillis")
+            ?: doc.getLong("sentAtMillis")
+            ?: doc.getLong("createdAtMillis")
+            ?: doc.getTimestamp("createdAt")?.toDate()?.time
+            ?: doc.getTimestamp("sentAt")?.toDate()?.time
+        if (explicitMillis != null && explicitMillis > 0L) {
+            return explicitMillis
+        }
+
+        val idSuffixMillis = notif.id.substringAfterLast('-', "").toLongOrNull()
+        if (idSuffixMillis != null && idSuffixMillis > 1_000_000_000_000L) {
+            return idSuffixMillis
+        }
+
+        val rawTimestamp = notif.timestamp.trim()
+        if (rawTimestamp.isNotBlank()) {
+            for (locale in listOf(Locale.getDefault(), Locale.US)) {
+                runCatching {
+                    SimpleDateFormat("MMM dd, yyyy · h:mm a", locale).parse(rawTimestamp)?.time
+                }.getOrNull()?.let { return it }
+            }
+            if (rawTimestamp.startsWith("Today · ", ignoreCase = true)) {
+                val timePart = rawTimestamp.substringAfter("Today · ").trim()
+                for (locale in listOf(Locale.getDefault(), Locale.US)) {
+                    runCatching {
+                        val parsedTime = SimpleDateFormat("h:mm a", locale).parse(timePart)
+                        if (parsedTime != null) {
+                            val timeCal = Calendar.getInstance().apply { time = parsedTime }
+                            Calendar.getInstance().apply {
+                                set(Calendar.HOUR_OF_DAY, timeCal.get(Calendar.HOUR_OF_DAY))
+                                set(Calendar.MINUTE, timeCal.get(Calendar.MINUTE))
+                                set(Calendar.SECOND, 0)
+                                set(Calendar.MILLISECOND, 0)
+                            }.timeInMillis
+                        } else null
+                    }.getOrNull()?.let { return it }
+                }
+            }
+        }
+
+        return notificationFallbackTimestamps.getOrPut(doc.id) { System.currentTimeMillis() }
     }
 
     /** Sets up a Firestore listener for the waitlist notifications sent from this device. */
@@ -492,6 +633,24 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                     deviceId,
                     snapshot.toObjects(BroadcastNotification::class.java)
                 )
+            }
+    }
+
+    /** Sets up a platform-wide Firestore listener on `broadcasts` for administrative audit logs. */
+    private fun listenToAllBroadcasts() {
+        db.collection("broadcasts")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) {
+                    _broadcastsLogError.value =
+                        error?.localizedMessage ?: "Could not load broadcast logs."
+                    return@addSnapshotListener
+                }
+                _broadcastsLogError.value = null
+                _allPlatformBroadcasts.value = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(BroadcastNotification::class.java)?.let { broadcast ->
+                        broadcast.copy(id = broadcast.id.ifBlank { doc.id })
+                    }
+                }
             }
     }
 
@@ -520,6 +679,58 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 if (error != null || snapshot == null) return@addSnapshotListener
                 _adminAuditLogs.value = snapshot.documents.mapNotNull { doc ->
                     doc.toObject(AdminAuditAccessLog::class.java)?.let { log ->
+                        log.copy(id = log.id.ifBlank { doc.id })
+                    }
+                }.sortedByDescending { it.timestampMillis }
+            }
+    }
+
+    /** Sets up a Firestore listener for the adminCampsiteDeletionLogs collection. */
+    private fun listenToAdminCampsiteDeletionLogs() {
+        db.collection("adminCampsiteDeletionLogs")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) return@addSnapshotListener
+                _adminCampsiteDeletionLogs.value = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(AdminCampsiteDeletionLog::class.java)?.let { log ->
+                        log.copy(id = log.id.ifBlank { doc.id })
+                    }
+                }.sortedByDescending { it.timestampMillis }
+            }
+    }
+
+    /** Sets up a Firestore listener for the adminProfileRemovalLogs collection. */
+    private fun listenToAdminProfileRemovalLogs() {
+        db.collection("adminProfileRemovalLogs")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) return@addSnapshotListener
+                _adminProfileRemovalLogs.value = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(AdminProfileRemovalLog::class.java)?.let { log ->
+                        log.copy(id = log.id.ifBlank { doc.id })
+                    }
+                }.sortedByDescending { it.timestampMillis }
+            }
+    }
+
+    /** Sets up a Firestore listener for the adminOwnerRemovalLogs collection. */
+    private fun listenToAdminOwnerRemovalLogs() {
+        db.collection("adminOwnerRemovalLogs")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) return@addSnapshotListener
+                _adminOwnerRemovalLogs.value = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(AdminOwnerRemovalLog::class.java)?.let { log ->
+                        log.copy(id = log.id.ifBlank { doc.id })
+                    }
+                }.sortedByDescending { it.timestampMillis }
+            }
+    }
+
+    /** Sets up a Firestore listener for the adminRatingRemovalLogs collection. */
+    private fun listenToAdminRatingRemovalLogs() {
+        db.collection("adminRatingRemovalLogs")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) return@addSnapshotListener
+                _adminRatingRemovalLogs.value = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(AdminRatingRemovalLog::class.java)?.let { log ->
                         log.copy(id = log.id.ifBlank { doc.id })
                     }
                 }.sortedByDescending { it.timestampMillis }
@@ -787,45 +998,78 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         onResult(Result.success(Unit))
     }
 
-    private val _campsiteReviews = MutableStateFlow(
-        listOf(
-            CampsiteReview(
-                id = "review-101",
-                campsiteId = "camp-banff-01",
-                campsiteName = "Tunnel Mountain Village I",
-                authorId = "user-2",
-                authorName = "Jordan Reed",
-                rating = 5.0,
-                reviewText = "Incredible mountain views and very clean bear lockers. Loved our stay!",
-                timestampMillis = System.currentTimeMillis() - 86400000L * 3
-            ),
-            CampsiteReview(
-                id = "review-102",
-                campsiteId = "camp-banff-01",
-                campsiteName = "Tunnel Mountain Village I",
-                authorId = "user-3",
-                authorName = "Chris Taylor",
-                rating = 1.0,
-                reviewText = "Fake spam rating: terrible site don't go here!!!",
-                timestampMillis = System.currentTimeMillis() - 86400000L * 1
-            ),
-            CampsiteReview(
-                id = "review-201",
-                campsiteId = "camp-hinton-02",
-                campsiteName = "Hinton-Grande Cache Pines",
-                authorId = "user-4",
-                authorName = "Morgan Lee",
-                rating = 4.5,
-                reviewText = "Great RV accessibility and warm showers. Tennis court was a nice bonus.",
-                timestampMillis = System.currentTimeMillis() - 86400000L * 5
-            )
-        )
-    )
+    private val _rawCampsiteReviews = MutableStateFlow<List<CampsiteReview>>(emptyList())
+    private val reviewDocRefs = ConcurrentHashMap<String, DocumentReference>()
 
-    override val campsiteReviews: StateFlow<List<CampsiteReview>> = _campsiteReviews.asStateFlow()
+    override val campsiteReviews: StateFlow<List<CampsiteReview>> = combine(
+        _rawCampsiteReviews,
+        _campsites
+    ) { reviews, sites ->
+        val sitesById = sites.associateBy { it.id }
+        reviews.map { review ->
+            if (review.campsiteName.isBlank()) {
+                review.copy(campsiteName = sitesById[review.campsiteId]?.name.orEmpty())
+            } else {
+                review
+            }
+        }
+    }.stateIn(
+        scope = repoScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
 
     private val _adminRatingRemovalLogs = MutableStateFlow<List<AdminRatingRemovalLog>>(emptyList())
     override val adminRatingRemovalLogs: StateFlow<List<AdminRatingRemovalLog>> = _adminRatingRemovalLogs.asStateFlow()
+
+    private fun parseReviewDoc(
+        doc: DocumentSnapshot,
+        fallbackCampsiteId: String = ""
+    ): CampsiteReview? {
+        val parsed = doc.toObject(CampsiteReview::class.java) ?: return null
+        val parentCampsiteId = doc.reference.parent.parent?.id.orEmpty()
+        val effectiveCampsiteId = parsed.campsiteId.ifBlank { parentCampsiteId }.ifBlank { fallbackCampsiteId }
+        val effectiveAuthorId = parsed.authorId.ifBlank { doc.id }
+        val rawId = parsed.id.trim()
+        val effectiveId = if (
+            rawId.isBlank() ||
+            rawId == "published-${doc.id}" ||
+            rawId == "published-$effectiveAuthorId"
+        ) {
+            "published-${effectiveCampsiteId}-${doc.id}"
+        } else {
+            rawId
+        }
+        val effectiveCampsiteName = parsed.campsiteName.ifBlank {
+            _campsites.value.find { it.id == effectiveCampsiteId }?.name.orEmpty()
+        }
+        val removedFlag = doc.getBoolean("isRemoved") ?: doc.getBoolean("removed") ?: parsed.isRemoved
+        return parsed.copy(
+            id = effectiveId,
+            campsiteId = effectiveCampsiteId,
+            campsiteName = effectiveCampsiteName,
+            authorId = effectiveAuthorId,
+            isRemoved = removedFlag
+        )
+    }
+
+    private fun listenToCampsiteReviews() {
+        db.collectionGroup("reviews")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) {
+                    if (error != null) {
+                        Log.e("FirestoreRepo", "Campsite reviews listen failed", error)
+                    }
+                    return@addSnapshotListener
+                }
+                val parsedReviews = snapshot.documents.mapNotNull { doc ->
+                    parseReviewDoc(doc)?.also { review ->
+                        reviewDocRefs[review.id] = doc.reference
+                    }
+                }.sortedByDescending { it.timestampMillis }
+                _rawCampsiteReviews.value = parsedReviews
+            }
+    }
 
     override fun watchPublishedReviews(
         campsiteId: String,
@@ -837,7 +1081,11 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                     onResult(Result.failure(error))
                 } else if (snapshot != null) {
                     onResult(runCatching {
-                        snapshot.toObjects(CampsiteReview::class.java).sortedByDescending { it.timestampMillis }
+                        snapshot.documents.mapNotNull { doc ->
+                            parseReviewDoc(doc, campsiteId)?.also { review ->
+                                reviewDocRefs[review.id] = doc.reference
+                            }
+                        }.sortedByDescending { it.timestampMillis }
                     })
                 }
             }
@@ -906,7 +1154,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                     val newCount = if (previous == null) count + 1 else count
                     val newAverage = (average * count - (previous ?: 0L) + stars) / newCount
                     transaction.set(review, CampsiteReview(
-                        id = "published-$deviceId",
+                        id = "published-$campsiteId-$deviceId",
                         campsiteId = campsiteId,
                         campsiteName = campsite.getString("name").orEmpty(),
                         authorId = deviceId,
@@ -917,7 +1165,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                         photoUrl = photoUrl
                     ))
                     transaction.set(rating, mapOf("entrantId" to deviceId, "campsiteId" to campsiteId, "score" to stars),
-                        com.google.firebase.firestore.SetOptions.merge())
+                        SetOptions.merge())
                     transaction.update(site, mapOf("rating" to newAverage, "ratingCount" to newCount))
                     true
                 }.await()
@@ -935,58 +1183,143 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         reason: String,
         onResult: (Result<Unit>) -> Unit
     ) {
-        val targetReview = _campsiteReviews.value.find { it.id == reviewId }
-        if (targetReview == null) {
-            onResult(Result.failure(IllegalArgumentException("Rating/review not found.")))
+        val cleanReason = reason.trim()
+        if (cleanReason.isBlank()) {
+            onResult(Result.failure(IllegalArgumentException("A stated policy violation reason is required.")))
             return
         }
 
-        // 1. Soft-delete / archive grouped rating & review for audit tracking
-        _campsiteReviews.update { list ->
-            list.map {
-                if (it.id == reviewId) {
-                    it.copy(isRemoved = true, removalReason = reason)
-                } else it
+        repoScope.launch {
+            val result = runCatching {
+                var targetReview = campsiteReviews.value.find { it.id == reviewId }
+                var reviewRef = reviewDocRefs[reviewId]
+
+                if (targetReview == null || reviewRef == null) {
+                    val groupSnap = db.collectionGroup("reviews").get().await()
+                    val matchedDoc = groupSnap.documents.firstOrNull { doc ->
+                        val parsed = parseReviewDoc(doc)
+                        parsed?.id == reviewId || doc.id == reviewId
+                    }
+                    if (matchedDoc != null) {
+                        reviewRef = matchedDoc.reference
+                        targetReview = parseReviewDoc(matchedDoc)
+                    }
+                }
+
+                val resolvedReview = targetReview
+                    ?: throw IllegalArgumentException("Rating/review not found.")
+                val resolvedRef = reviewRef
+                    ?: throw IllegalArgumentException("Rating/review document reference not found.")
+
+                val campsiteId = resolvedReview.campsiteId.ifBlank {
+                    resolvedRef.parent.parent?.id.orEmpty()
+                }
+                require(campsiteId.isNotBlank()) { "Associated campsite ID is missing." }
+
+                val authorId = resolvedReview.authorId.ifBlank { resolvedRef.id }
+                val siteRef = db.collection("campsites").document(campsiteId)
+                val ratingRef = if (authorId.isNotBlank()) {
+                    siteRef.collection("ratings").document(authorId)
+                } else {
+                    null
+                }
+
+                // 1. Soft-remove the review document in Firestore for audit tracking
+                resolvedRef.update(
+                    mapOf(
+                        "isRemoved" to true,
+                        "removed" to true,
+                        "removalReason" to cleanReason
+                    )
+                ).await()
+
+                // 2. Delete the grouped rating document under campsites/{campsiteId}/ratings/{authorId}
+                if (ratingRef != null) {
+                    ratingRef.delete().await()
+                }
+
+                // 3. Recalculate campsite average rating & total rating count from Firestore
+                val ratingsSnap = siteRef.collection("ratings").get().await()
+                val reviewsSnap = siteRef.collection("reviews").get().await()
+
+                val scoresByAuthor = mutableMapOf<String, Double>()
+                for (doc in ratingsSnap.documents) {
+                    if (authorId.isNotBlank() && doc.id == authorId) continue
+                    val score = doc.getDouble("score") ?: doc.getLong("score")?.toDouble()
+                    if (score != null && score > 0.0) {
+                        scoresByAuthor[doc.id] = score
+                    }
+                }
+                for (doc in reviewsSnap.documents) {
+                    val parsed = parseReviewDoc(doc, campsiteId) ?: continue
+                    if (parsed.id == resolvedReview.id || doc.id == resolvedRef.id || parsed.isRemoved) continue
+                    val revAuthor = parsed.authorId.ifBlank { doc.id }
+                    if (revAuthor !in scoresByAuthor && parsed.rating > 0.0) {
+                        scoresByAuthor[revAuthor] = parsed.rating
+                    }
+                }
+
+                val newCount = scoresByAuthor.size
+                val newAverage = if (newCount > 0) {
+                    Math.round((scoresByAuthor.values.sum() / newCount) * 10.0) / 10.0
+                } else {
+                    0.0
+                }
+
+                siteRef.update(
+                    mapOf(
+                        "rating" to newAverage,
+                        "ratingCount" to newCount
+                    )
+                ).await()
+
+                // 4. Persist administrative audit log to Firestore
+                val campsiteName = resolvedReview.campsiteName.ifBlank {
+                    _campsites.value.find { it.id == campsiteId }?.name.orEmpty()
+                }
+                val audit = AdminRatingRemovalLog(
+                    id = "rate-rem-${UUID.randomUUID().toString().take(8)}",
+                    adminId = adminId.ifBlank { deviceId },
+                    adminName = adminName.ifBlank { "Admin" },
+                    campsiteId = campsiteId,
+                    campsiteName = campsiteName,
+                    reviewId = resolvedReview.id,
+                    authorId = authorId,
+                    authorName = resolvedReview.authorName,
+                    rating = resolvedReview.rating,
+                    reviewText = resolvedReview.reviewText,
+                    reason = cleanReason,
+                    timestampMillis = System.currentTimeMillis()
+                )
+                db.collection("adminRatingRemovalLogs")
+                    .document(audit.id)
+                    .set(audit)
+                    .await()
+
+                // 5. Update local state flows immediately
+                _rawCampsiteReviews.update { list ->
+                    list.map {
+                        if (it.id == resolvedReview.id) {
+                            it.copy(isRemoved = true, removalReason = cleanReason)
+                        } else it
+                    }
+                }
+                _campsites.update { list ->
+                    list.map { site ->
+                        if (site.id == campsiteId) {
+                            site.copy(rating = newAverage, ratingCount = newCount)
+                        } else site
+                    }
+                }
+                _adminRatingRemovalLogs.update { list ->
+                    if (list.none { it.id == audit.id }) listOf(audit) + list else list
+                }
             }
-        }
-
-        // 2. Automatically recalculate campsite's average rating and total rating count
-        val campsiteId = targetReview.campsiteId
-        val activeReviews = _campsiteReviews.value.filter { it.campsiteId == campsiteId && !it.isRemoved }
-
-        val newCount = activeReviews.size
-        val newAverage = if (newCount > 0) {
-            (activeReviews.sumOf { it.rating } / newCount * 10.0).let { Math.round(it) / 10.0 }
-        } else {
-            4.8 // Default fallback rating if no active reviews remain
-        }
-
-        _campsites.update { list ->
-            list.map { site ->
-                if (site.id == campsiteId) {
-                    site.copy(rating = newAverage, ratingCount = newCount)
-                } else site
+            result.onFailure { error ->
+                Log.e("FirestoreRepo", "Failed to remove rating/review $reviewId", error)
             }
+            onResult(result)
         }
-
-        // 3. Record audit log
-        val audit = AdminRatingRemovalLog(
-            id = "rate-rem-${UUID.randomUUID().toString().take(8)}",
-            adminId = adminId,
-            adminName = adminName.ifBlank { "Admin" },
-            campsiteId = targetReview.campsiteId,
-            campsiteName = targetReview.campsiteName,
-            reviewId = targetReview.id,
-            authorId = targetReview.authorId,
-            authorName = targetReview.authorName,
-            rating = targetReview.rating,
-            reviewText = targetReview.reviewText,
-            reason = reason.ifBlank { "Policy violation" },
-            timestampMillis = System.currentTimeMillis()
-        )
-        _adminRatingRemovalLogs.update { it + audit }
-
-        onResult(Result.success(Unit))
     }
 
     /** Switches the local and remote profile role. */
@@ -1001,44 +1334,49 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     }
 
     override fun setProfilePhoto(image: Uri?, onResult: (Result<Unit>) -> Unit) {
-        val storage = FirebaseStorage.getInstance()
-        val photoFolder = "profile-images/$deviceId/"
         val profileRef = db.collection("profiles").document(deviceId)
+
         fun saveUrl(url: String?) {
-            db.runTransaction { transaction ->
-                val snapshot = transaction.get(profileRef)
-                check(snapshot.exists()) { "Profile is unavailable." }
-                val previous = snapshot.getString("profileImageUrl")
-                transaction.update(profileRef, "profileImageUrl", url)
-                previous
-            }.addOnSuccessListener { previous ->
-                if (previous != null && previous != url) {
-                    runCatching {
-                        val oldPhoto = storage.getReferenceFromUrl(previous)
-                        if (oldPhoto.path.trimStart('/').startsWith(photoFolder)) {
-                            oldPhoto.delete().addOnFailureListener {
-                                Log.w("FirestoreRepo", "Could not clean up previous profile photo", it)
-                            }
+            val updatedProfile = _currentProfile.value.copy(profileImageUrl = url)
+            profileRef.set(updatedProfile, SetOptions.merge())
+                .addOnSuccessListener {
+                    isProfileDeleted = false
+                    _currentProfile.update { it.copy(profileImageUrl = url) }
+                    _profiles.update { list ->
+                        val current = _currentProfile.value
+                        if (list.any { it.deviceId == deviceId }) {
+                            list.map { if (it.deviceId == deviceId) it.copy(profileImageUrl = url) else it }
+                        } else {
+                            list + current
                         }
                     }
+                    onResult(Result.success(Unit))
                 }
-                onResult(Result.success(Unit))
-            }.addOnFailureListener { onResult(Result.failure(it)) }
+                .addOnFailureListener { error ->
+                    Log.e("FirestoreRepo", "Failed to save profile photo URL", error)
+                    onResult(Result.failure(error))
+                }
         }
 
         if (image == null) {
             saveUrl(null)
             return
         }
-        val photo = storage.reference.child(photoFolder + UUID.randomUUID().toString())
-        photo.putFile(image).continueWithTask { upload ->
-            if (!upload.isSuccessful) throw (upload.exception ?: IllegalStateException("Photo upload failed."))
-            photo.downloadUrl
-        }.addOnSuccessListener { saveUrl(it.toString()) }
-            .addOnFailureListener {
-                photo.delete()
-                onResult(Result.failure(it))
-            }
+
+        repoScope.launch(Dispatchers.Main) {
+            val uploadResult = CloudinaryUploadClient.uploadImage(
+                context = appContext,
+                imageUri = image,
+                folder = "solace_profiles"
+            )
+            uploadResult.fold(
+                onSuccess = { secureUrl -> saveUrl(secureUrl) },
+                onFailure = { error ->
+                    Log.e("FirestoreRepo", "Profile photo upload failed", error)
+                    onResult(Result.failure(error))
+                }
+            )
+        }
     }
 
     /** Updates the profile information in Firestore. */
@@ -1184,7 +1522,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     }
 
     /**
-     * Uploads a campsite image file/media URI to Firebase Storage and returns the public download URL.
+     * Uploads a campsite image file/media URI to Cloudinary and returns the public secure URL.
      * @param campsiteId The ID of the campsite.
      * @param imageUri The Uri of the local image file to upload.
      * @param onResult Callback receiving Result with the download URL String on success or Throwable on failure.
@@ -1194,29 +1532,16 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         imageUri: Uri,
         onResult: (Result<String>) -> Unit
     ) {
-        try {
-            val storageRef = FirebaseStorage.getInstance()
-                .reference.child("campsites/${campsiteId}_${System.currentTimeMillis()}.jpg")
-            storageRef.putFile(imageUri)
-                .continueWithTask { task ->
-                    if (!task.isSuccessful) {
-                        task.exception?.let { throw it }
-                    }
-                    storageRef.downloadUrl
-                }
-                .addOnCompleteListener { task ->
-                    if (task.isSuccessful && task.result != null) {
-                        val downloadUrl = task.result.toString()
-                        onResult(Result.success(downloadUrl))
-                    } else {
-                        val exc = task.exception ?: Exception("Failed to get image download URL")
-                        Log.e("FirestoreRepo", "Image upload failed", exc)
-                        onResult(Result.failure(exc))
-                    }
-                }
-        } catch (e: Exception) {
-            Log.e("FirestoreRepo", "Image upload exception", e)
-            onResult(Result.failure(e))
+        repoScope.launch(Dispatchers.Main) {
+            val result = CloudinaryUploadClient.uploadImage(
+                context = appContext,
+                imageUri = imageUri,
+                folder = "solace_campsites"
+            )
+            result.onFailure { exc ->
+                Log.e("FirestoreRepo", "Campsite image upload failed", exc)
+            }
+            onResult(result)
         }
     }
 
@@ -1769,7 +2094,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 agreedToRules = agreedToRules
             )
             if (error != null) throw IllegalStateException(error)
-            if (existing.exists()) {
+            if (existing.exists() && existing.toObject(Reservation::class.java)?.status == ReservationStatus.ACTIVE) {
                 throw IllegalStateException("You already have a reservation for this campsite and lottery.")
             }
             if (occupiedSlots.any { it.exists() }) {
@@ -1952,9 +2277,656 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         }
     }
 
-    /** Removes a specific campsite from Firestore. */
+    /**
+     * Commits Firestore write operations in chunks below Firestore's 500-operation batch limit.
+     */
+    private suspend fun commitChunkedBatches(operations: List<(WriteBatch) -> Unit>) {
+        if (operations.isEmpty()) return
+        for (chunk in operations.chunked(450)) {
+            val batch = db.batch()
+            chunk.forEach { op -> op(batch) }
+            batch.commit().await()
+        }
+    }
+
+    /**
+     * Best-effort cleanup of a Firebase Storage image URL so missing or external URLs do not block moderation.
+     */
+    private suspend fun deleteStorageImageBestEffort(imageUrl: String?) {
+        val url = imageUrl.orEmpty()
+        if (url.isNotBlank() && (url.startsWith("gs://") || url.contains("firebasestorage"))) {
+            runCatching {
+                FirebaseStorage.getInstance().getReferenceFromUrl(url).delete().await()
+            }.onFailure { err ->
+                Log.w("FirestoreRepo", "Could not delete storage image $url, continuing moderation", err)
+            }
+        }
+    }
+
+    /**
+     * Deactivates a user profile as an administrator in Firestore, removing them from active
+     * lottery waitlists/winners, cancelling their active reservations and freeing `reservationSlots`,
+     * and recording an [AdminProfileRemovalLog] entry.
+     */
+    override fun removeProfileAsAdmin(
+        adminId: String,
+        adminName: String,
+        targetUserId: String,
+        reason: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val current = _currentProfile.value
+        if (!current.isAdmin || current.role != UserRole.ADMIN) {
+            onResult(Result.failure(SecurityException("Access Denied: Administrator privileges required.")))
+            return
+        }
+        val cleanTargetId = targetUserId.trim()
+        if (cleanTargetId.isBlank() || '/' in cleanTargetId) {
+            onResult(Result.failure(IllegalArgumentException("Target user ID is invalid.")))
+            return
+        }
+
+        repoScope.launch {
+            runCatching {
+                val now = System.currentTimeMillis()
+                val profileRef = db.collection("profiles").document(cleanTargetId)
+                val profileSnap = profileRef.get().await()
+                if (!profileSnap.exists()) {
+                    throw NoSuchElementException("Profile not found.")
+                }
+                val targetProfile = profileSnap.toObject(Profile::class.java)
+                    ?.let { if (it.deviceId.isBlank()) it.copy(deviceId = profileSnap.id) else it }
+                    ?: Profile(deviceId = cleanTargetId)
+
+                deleteStorageImageBestEffort(targetProfile.profileImageUrl)
+
+                val operations = mutableListOf<(WriteBatch) -> Unit>()
+
+                // 1. Remove target user from lottery waitlists, winners, co-owners, and pending invites
+                val lotteriesSnap = db.collection("lotteries").get().await()
+                val updatedLotteriesMap = mutableMapOf<String, Lottery>()
+                for (doc in lotteriesSnap.documents) {
+                    val lot = doc.toObject(Lottery::class.java)?.let {
+                        if (it.id.isBlank()) it.copy(id = doc.id) else it
+                    } ?: continue
+                    val touched = cleanTargetId in lot.waitingListEntrantIds ||
+                        cleanTargetId in lot.waitlistJoinedAtMillis ||
+                        cleanTargetId in lot.invitedWinnerIds ||
+                        cleanTargetId in lot.coOwnerIds ||
+                        cleanTargetId in lot.invitedOwnerIds
+                    if (touched) {
+                        val updatedWaitlist = lot.waitingListEntrantIds.filterNot { it == cleanTargetId }
+                        val updatedJoinedAt = lot.waitlistJoinedAtMillis - cleanTargetId
+                        val updatedWinners = lot.invitedWinnerIds.filterNot { it == cleanTargetId }
+                        val updatedCoOwners = lot.coOwnerIds.filterNot { it == cleanTargetId }
+                        val updatedInvitedOwners = lot.invitedOwnerIds.filterNot { it == cleanTargetId }
+                        operations.add { batch ->
+                            batch.update(
+                                doc.reference,
+                                mapOf(
+                                    "waitingListEntrantIds" to updatedWaitlist,
+                                    "waitlistJoinedAtMillis" to updatedJoinedAt,
+                                    "invitedWinnerIds" to updatedWinners,
+                                    "coOwnerIds" to updatedCoOwners,
+                                    "invitedOwnerIds" to updatedInvitedOwners
+                                )
+                            )
+                        }
+                        updatedLotteriesMap[lot.id] = lot.copy(
+                            waitingListEntrantIds = updatedWaitlist,
+                            waitlistJoinedAtMillis = updatedJoinedAt,
+                            invitedWinnerIds = updatedWinners,
+                            coOwnerIds = updatedCoOwners,
+                            invitedOwnerIds = updatedInvitedOwners
+                        )
+                    }
+                }
+
+                // 2. Cancel active/invited reservations and delete their reservationSlots docs
+                val resSnap = db.collection("reservations")
+                    .whereEqualTo("entrantId", cleanTargetId)
+                    .get()
+                    .await()
+                val cancelledReservationIds = mutableSetOf<String>()
+                for (doc in resSnap.documents) {
+                    val res = parseReservationDoc(doc) ?: continue
+                    if (res.status == ReservationStatus.ACTIVE || res.status == ReservationStatus.INVITED) {
+                        cancelledReservationIds.add(res.id)
+                        operations.add { batch ->
+                            batch.update(
+                                doc.reference,
+                                mapOf(
+                                    "status" to ReservationStatus.CANCELLED.name,
+                                    "cancelledAtMillis" to now
+                                )
+                            )
+                        }
+                        res.bookedDates.filter { it.isNotBlank() }.forEach { day ->
+                            val slotRef = db.collection("reservationSlots").document("${res.campsiteId}_$day")
+                            operations.add { batch -> batch.delete(slotRef) }
+                        }
+                    }
+                }
+
+                // 3. Deactivate/suspend profile in profiles/{targetUserId} and revoke avatar/notifications/admin
+                operations.add { batch ->
+                    batch.update(
+                        profileRef,
+                        mapOf(
+                            "accountStatus" to AccountStatus.SUSPENDED.name,
+                            "profileImageUrl" to null,
+                            "receiveNotifications" to false,
+                            "isAdmin" to false
+                        )
+                    )
+                }
+
+                // 4. Write administrative profile removal audit log
+                val auditLog = AdminProfileRemovalLog(
+                    id = "prof-rem-${UUID.randomUUID().toString().take(8)}",
+                    adminId = adminId.ifBlank { current.deviceId },
+                    adminName = adminName.ifBlank { current.name.ifBlank { "Admin" } },
+                    targetUserId = cleanTargetId,
+                    targetUserName = targetProfile.name,
+                    targetUserEmail = targetProfile.email,
+                    reason = reason.ifBlank { "Administrative profile removal" },
+                    timestampMillis = now
+                )
+                operations.add { batch ->
+                    batch.set(db.collection("adminProfileRemovalLogs").document(auditLog.id), auditLog)
+                }
+
+                commitChunkedBatches(operations)
+
+                // Sync local state flows
+                _profiles.update { list ->
+                    list.map { p ->
+                        if (p.deviceId == cleanTargetId) {
+                            p.copy(
+                                accountStatus = AccountStatus.SUSPENDED,
+                                profileImageUrl = null,
+                                receiveNotifications = false,
+                                isAdmin = false
+                            )
+                        } else p
+                    }
+                }
+                if (updatedLotteriesMap.isNotEmpty()) {
+                    _lotteries.update { list -> list.map { updatedLotteriesMap[it.id] ?: it } }
+                }
+                if (cancelledReservationIds.isNotEmpty()) {
+                    _reservations.update { list ->
+                        list.map { res ->
+                            if (res.id in cancelledReservationIds) {
+                                res.copy(status = ReservationStatus.CANCELLED, cancelledAtMillis = now)
+                            } else res
+                        }
+                    }
+                }
+                _adminProfileRemovalLogs.update { list ->
+                    if (list.none { it.id == auditLog.id }) listOf(auditLog) + list else list
+                }
+            }.onSuccess {
+                onResult(Result.success(Unit))
+            }.onFailure { err ->
+                Log.e("FirestoreRepo", "Failed to remove profile $cleanTargetId as admin", err)
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
+    /**
+     * Bans a campsite owner for a policy violation in Firestore: suspends their profile,
+     * deletes their campsites, closes/cleans up affected lotteries, cancels active/invited
+     * reservations and deletes `reservationSlots`, writes notification docs for affected entrants,
+     * and logs an [AdminOwnerRemovalLog] entry.
+     */
+    override fun removeOwnerForPolicyViolation(
+        adminId: String,
+        adminName: String,
+        targetOwnerId: String,
+        policyViolationReason: String,
+        onResult: (Result<Int>) -> Unit
+    ) {
+        val current = _currentProfile.value
+        if (!current.isAdmin || current.role != UserRole.ADMIN) {
+            onResult(Result.failure(SecurityException("Access Denied: Administrator privileges required.")))
+            return
+        }
+        val cleanOwnerId = targetOwnerId.trim()
+        if (cleanOwnerId.isBlank() || '/' in cleanOwnerId) {
+            onResult(Result.failure(IllegalArgumentException("Target owner ID is invalid.")))
+            return
+        }
+        val cleanReason = policyViolationReason.trim()
+        if (cleanReason.isBlank()) {
+            onResult(Result.failure(IllegalArgumentException("A policy violation reason is required.")))
+            return
+        }
+
+        repoScope.launch {
+            runCatching {
+                val now = System.currentTimeMillis()
+                val formattedTime = SimpleDateFormat("MMM dd, yyyy · h:mm a", Locale.getDefault())
+                    .format(Date(now))
+                val profileRef = db.collection("profiles").document(cleanOwnerId)
+                val profileSnap = profileRef.get().await()
+                if (!profileSnap.exists()) {
+                    throw NoSuchElementException("Owner profile not found.")
+                }
+                val targetProfile = profileSnap.toObject(Profile::class.java)
+                    ?.let { if (it.deviceId.isBlank()) it.copy(deviceId = profileSnap.id) else it }
+                    ?: Profile(deviceId = cleanOwnerId)
+
+                deleteStorageImageBestEffort(targetProfile.profileImageUrl)
+
+                val operations = mutableListOf<(WriteBatch) -> Unit>()
+
+                // 1. Delete all campsites owned by the banned owner so they are delisted from search/browse/QR
+                val sitesSnap = db.collection("campsites")
+                    .whereEqualTo("ownerId", cleanOwnerId)
+                    .get()
+                    .await()
+                val ownedSites = sitesSnap.documents.mapNotNull { doc ->
+                    doc.toObject(Campsite::class.java)?.let {
+                        if (it.id.isBlank()) it.copy(id = doc.id) else it
+                    }
+                }
+                val ownedSiteIds = ownedSites.map { it.id }.toSet()
+                val ownedSitesById = ownedSites.associateBy { it.id }
+                for (siteDoc in sitesSnap.documents) {
+                    deleteStorageImageBestEffort(ownedSitesById[siteDoc.id]?.imageUrl)
+                    operations.add { batch -> batch.delete(siteDoc.reference) }
+                }
+
+                // 2. Close/delete lotteries owned by targetOwnerId, or detach their sites/membership from joint lotteries
+                val lotteriesSnap = db.collection("lotteries").get().await()
+                val deletedLotteryIds = mutableSetOf<String>()
+                val updatedLotteriesMap = mutableMapOf<String, Lottery>()
+                val affectedEntrantInfos = mutableMapOf<String, MutableList<String>>()
+
+                for (doc in lotteriesSnap.documents) {
+                    val lot = doc.toObject(Lottery::class.java)?.let {
+                        if (it.id.isBlank()) it.copy(id = doc.id) else it
+                    } ?: continue
+
+                    if (lot.ownerId == cleanOwnerId) {
+                        deletedLotteryIds.add(lot.id)
+                        operations.add { batch -> batch.delete(doc.reference) }
+                        (lot.waitingListEntrantIds + lot.invitedWinnerIds)
+                            .filter { it.isNotBlank() && it != cleanOwnerId }
+                            .distinct()
+                            .forEach { entrantId ->
+                                affectedEntrantInfos.getOrPut(entrantId) { mutableListOf() }
+                                    .add("lottery '${lot.name}'")
+                            }
+                    } else {
+                        val remainingSites = lot.campsiteIds.filterNot { it in ownedSiteIds }
+                        val touched = remainingSites.size != lot.campsiteIds.size ||
+                            cleanOwnerId in lot.coOwnerIds ||
+                            cleanOwnerId in lot.invitedOwnerIds ||
+                            cleanOwnerId in lot.waitingListEntrantIds ||
+                            cleanOwnerId in lot.waitlistJoinedAtMillis ||
+                            cleanOwnerId in lot.invitedWinnerIds
+                        if (touched) {
+                            if (remainingSites.isEmpty()) {
+                                deletedLotteryIds.add(lot.id)
+                                operations.add { batch -> batch.delete(doc.reference) }
+                                (lot.waitingListEntrantIds + lot.invitedWinnerIds)
+                                    .filter { it.isNotBlank() && it != cleanOwnerId }
+                                    .distinct()
+                                    .forEach { entrantId ->
+                                        affectedEntrantInfos.getOrPut(entrantId) { mutableListOf() }
+                                            .add("lottery '${lot.name}'")
+                                    }
+                            } else {
+                                val updatedCoOwners = lot.coOwnerIds.filterNot { it == cleanOwnerId }
+                                val updatedInvitedOwners = lot.invitedOwnerIds.filterNot { it == cleanOwnerId }
+                                val updatedWaitlist = lot.waitingListEntrantIds.filterNot { it == cleanOwnerId }
+                                val updatedJoinedAt = lot.waitlistJoinedAtMillis - cleanOwnerId
+                                val updatedWinners = lot.invitedWinnerIds.filterNot { it == cleanOwnerId }
+                                operations.add { batch ->
+                                    batch.update(
+                                        doc.reference,
+                                        mapOf(
+                                            "campsiteIds" to remainingSites,
+                                            "coOwnerIds" to updatedCoOwners,
+                                            "invitedOwnerIds" to updatedInvitedOwners,
+                                            "waitingListEntrantIds" to updatedWaitlist,
+                                            "waitlistJoinedAtMillis" to updatedJoinedAt,
+                                            "invitedWinnerIds" to updatedWinners
+                                        )
+                                    )
+                                }
+                                updatedLotteriesMap[lot.id] = lot.copy(
+                                    campsiteIds = remainingSites,
+                                    coOwnerIds = updatedCoOwners,
+                                    invitedOwnerIds = updatedInvitedOwners,
+                                    waitingListEntrantIds = updatedWaitlist,
+                                    waitlistJoinedAtMillis = updatedJoinedAt,
+                                    invitedWinnerIds = updatedWinners
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Cancel active/invited reservations linked to owner or their campsites & delete reservationSlots
+                val resSnap = db.collection("reservations").get().await()
+                val cancelledReservationIds = mutableSetOf<String>()
+                for (doc in resSnap.documents) {
+                    val res = parseReservationDoc(doc) ?: continue
+                    val isAffectedReservation = res.ownerId == cleanOwnerId ||
+                        res.campsiteId in ownedSiteIds ||
+                        res.entrantId == cleanOwnerId
+                    if (isAffectedReservation &&
+                        (res.status == ReservationStatus.ACTIVE || res.status == ReservationStatus.INVITED)
+                    ) {
+                        cancelledReservationIds.add(res.id)
+                        operations.add { batch ->
+                            batch.update(
+                                doc.reference,
+                                mapOf(
+                                    "status" to ReservationStatus.CANCELLED.name,
+                                    "cancelledAtMillis" to now
+                                )
+                            )
+                        }
+                        res.bookedDates.filter { it.isNotBlank() }.forEach { day ->
+                            val slotRef = db.collection("reservationSlots").document("${res.campsiteId}_$day")
+                            operations.add { batch -> batch.delete(slotRef) }
+                        }
+                        if (res.entrantId.isNotBlank() && res.entrantId != cleanOwnerId) {
+                            val siteLabel = res.campsiteName.ifBlank {
+                                ownedSitesById[res.campsiteId]?.name.orEmpty().ifBlank { "campsite" }
+                            }
+                            affectedEntrantInfos.getOrPut(res.entrantId) { mutableListOf() }
+                                .add("reservation ${res.id} at $siteLabel")
+                        }
+                    }
+                }
+
+                // 4. Clean up stale pending notifications tied to deleted campsites
+                val deletedNotifIds = mutableSetOf<String>()
+                if (ownedSiteIds.isNotEmpty()) {
+                    val notifSnap = db.collection("notifications").get().await()
+                    for (doc in notifSnap.documents) {
+                        val docSiteId = doc.getString("campsiteId").orEmpty()
+                        if (docSiteId in ownedSiteIds) {
+                            deletedNotifIds.add(doc.id)
+                            operations.add { batch -> batch.delete(doc.reference) }
+                        }
+                    }
+                }
+
+                // 5. Write policy-violation cancellation notification docs for all affected entrants
+                val ownerDisplayName = targetProfile.name.ifBlank { cleanOwnerId }
+                val createdNotifications = mutableListOf<AppNotification>()
+                affectedEntrantInfos.forEach { (entrantId, contexts) ->
+                    val notifId = "notif-owner-ban-${cleanOwnerId}-${entrantId}-$now"
+                    val contextSummary = contexts.distinct().take(3).joinToString(", ")
+                    val notif = AppNotification(
+                        id = notifId,
+                        recipientId = entrantId,
+                        senderId = adminId.ifBlank { current.deviceId },
+                        campsiteId = ownedSiteIds.firstOrNull().orEmpty(),
+                        title = "Booking & Lottery Cancellation Notice",
+                        message = "Owner '$ownerDisplayName' was removed for a policy violation ($cleanReason). Affected: $contextSummary.",
+                        timestamp = formattedTime,
+                        isLotteryWin = false,
+                        isSeen = false
+                    )
+                    createdNotifications.add(notif)
+                    operations.add { batch ->
+                        batch.set(db.collection("notifications").document(notifId), notif)
+                    }
+                }
+
+                // 6. Suspend the owner's profile and revoke avatar/notifications/admin access
+                operations.add { batch ->
+                    batch.update(
+                        profileRef,
+                        mapOf(
+                            "accountStatus" to AccountStatus.SUSPENDED.name,
+                            "profileImageUrl" to null,
+                            "receiveNotifications" to false,
+                            "isAdmin" to false
+                        )
+                    )
+                }
+
+                // 7. Write administrative owner removal audit log
+                val auditLog = AdminOwnerRemovalLog(
+                    id = "owner-rem-${UUID.randomUUID().toString().take(8)}",
+                    adminId = adminId.ifBlank { current.deviceId },
+                    adminName = adminName.ifBlank { current.name.ifBlank { "Admin" } },
+                    targetOwnerId = cleanOwnerId,
+                    targetOwnerName = targetProfile.name,
+                    targetOwnerEmail = targetProfile.email,
+                    policyViolationReason = cleanReason,
+                    affectedCampsitesCount = ownedSiteIds.size,
+                    affectedEntrantsNotifiedCount = affectedEntrantInfos.size,
+                    timestampMillis = now
+                )
+                operations.add { batch ->
+                    batch.set(db.collection("adminOwnerRemovalLogs").document(auditLog.id), auditLog)
+                }
+
+                commitChunkedBatches(operations)
+
+                // Sync local state flows
+                _profiles.update { list ->
+                    list.map { p ->
+                        if (p.deviceId == cleanOwnerId) {
+                            p.copy(
+                                accountStatus = AccountStatus.SUSPENDED,
+                                profileImageUrl = null,
+                                receiveNotifications = false,
+                                isAdmin = false
+                            )
+                        } else p
+                    }
+                }
+                if (ownedSiteIds.isNotEmpty()) {
+                    _campsites.update { list -> list.filterNot { it.id in ownedSiteIds } }
+                }
+                _lotteries.update { list ->
+                    list.filterNot { it.id in deletedLotteryIds }
+                        .map { updatedLotteriesMap[it.id] ?: it }
+                }
+                if (cancelledReservationIds.isNotEmpty()) {
+                    _reservations.update { list ->
+                        list.map { res ->
+                            if (res.id in cancelledReservationIds) {
+                                res.copy(status = ReservationStatus.CANCELLED, cancelledAtMillis = now)
+                            } else res
+                        }
+                    }
+                }
+                _notifications.update { list ->
+                    val remaining = list.filterNot { it.id in deletedNotifIds }
+                    val localNew = createdNotifications.filter { it.recipientId == deviceId }
+                    localNew + remaining
+                }
+                _adminOwnerRemovalLogs.update { list ->
+                    if (list.none { it.id == auditLog.id }) listOf(auditLog) + list else list
+                }
+
+                affectedEntrantInfos.size
+            }.onSuccess { notifiedCount ->
+                onResult(Result.success(notifiedCount))
+            }.onFailure { err ->
+                Log.e("FirestoreRepo", "Failed to remove owner $cleanOwnerId for policy violation", err)
+                onResult(Result.failure(err))
+            }
+        }
+    }
+
+    /** Delegates to the full admin removal pipeline with override enabled. */
     override fun removeCampsiteAsAdmin(campsiteId: String) {
-        db.collection("campsites").document(campsiteId).delete()
+        removeCampsiteAsAdmin(campsiteId, forceOverride = true) {}
+    }
+
+    /**
+     * Removes a campsite as an administrator in Firestore with full dependency checks,
+     * active reservation cancellation, `reservationSlots` cleanup, lottery cleanup,
+     * chunked batch writes, and audit logging (US 03.01.01).
+     */
+    override fun removeCampsiteAsAdmin(
+        campsiteId: String,
+        forceOverride: Boolean,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val admin = _currentProfile.value
+        if (!admin.isAdmin || admin.role != UserRole.ADMIN) {
+            onResult(Result.failure(SecurityException("Access Denied: Administrator privileges required.")))
+            return
+        }
+        val cleanCampsiteId = campsiteId.trim()
+        if (cleanCampsiteId.isBlank() || '/' in cleanCampsiteId) {
+            onResult(Result.failure(IllegalArgumentException("Campsite ID is invalid.")))
+            return
+        }
+
+        repoScope.launch {
+            runCatching {
+                val now = System.currentTimeMillis()
+                val siteRef = db.collection("campsites").document(cleanCampsiteId)
+                val siteSnap = siteRef.get().await()
+                val targetSite = siteSnap.toObject(Campsite::class.java)?.let {
+                    if (it.id.isBlank()) it.copy(id = siteSnap.id) else it
+                }
+                if (!siteSnap.exists() || targetSite == null) {
+                    throw NoSuchElementException("Campsite not found.")
+                }
+
+                // Inspect live Firestore reservations and lotteries linked to this campsite
+                val resSnap = db.collection("reservations")
+                    .whereEqualTo("campsiteId", cleanCampsiteId)
+                    .get()
+                    .await()
+                val activeReservations = resSnap.documents
+                    .mapNotNull { parseReservationDoc(it) }
+                    .filter { it.status == ReservationStatus.ACTIVE }
+                val activeReservationIds = activeReservations.map { it.id }
+
+                val lotSnap = db.collection("lotteries")
+                    .whereArrayContains("campsiteIds", cleanCampsiteId)
+                    .get()
+                    .await()
+                val linkedLotteries = lotSnap.documents.mapNotNull { doc ->
+                    doc.toObject(Lottery::class.java)?.let {
+                        if (it.id.isBlank()) it.copy(id = doc.id) else it
+                    }
+                }
+                val openLotteryIds = linkedLotteries
+                    .filter { WaitingListRules.entryError(it) == null }
+                    .map { it.id }
+                val affectedLotteryIds = linkedLotteries.map { it.id }
+
+                val requiresOverrideWarning = activeReservationIds.isNotEmpty() || openLotteryIds.isNotEmpty()
+                if (requiresOverrideWarning && !forceOverride) {
+                    throw IllegalStateException(
+                        "Cannot remove campsite while active reservations or open lotteries exist without override."
+                    )
+                }
+
+                deleteStorageImageBestEffort(targetSite.imageUrl)
+
+                val operations = mutableListOf<(WriteBatch) -> Unit>()
+
+                // 1. Cancel active reservations and remove their reservationSlots documents
+                for (res in activeReservations) {
+                    operations.add { batch ->
+                        batch.update(
+                            db.collection("reservations").document(res.id),
+                            mapOf(
+                                "status" to ReservationStatus.CANCELLED.name,
+                                "cancelledAtMillis" to now
+                            )
+                        )
+                    }
+                    res.bookedDates.filter { it.isNotBlank() }.forEach { day ->
+                        val slotRef = db.collection("reservationSlots").document("${cleanCampsiteId}_$day")
+                        operations.add { batch -> batch.delete(slotRef) }
+                    }
+                }
+
+                // 2. Clean up associated lotteries (delete single-site lotteries, detach from multi-site lotteries)
+                val deletedLotteryIds = mutableSetOf<String>()
+                val updatedLotteriesMap = mutableMapOf<String, Lottery>()
+                for (lottery in linkedLotteries) {
+                    val remainingSites = lottery.campsiteIds.filterNot { it == cleanCampsiteId }
+                    val lotRef = db.collection("lotteries").document(lottery.id)
+                    if (remainingSites.isEmpty()) {
+                        deletedLotteryIds.add(lottery.id)
+                        operations.add { batch -> batch.delete(lotRef) }
+                    } else {
+                        operations.add { batch ->
+                            batch.update(lotRef, "campsiteIds", remainingSites)
+                        }
+                        updatedLotteriesMap[lottery.id] = lottery.copy(campsiteIds = remainingSites)
+                    }
+                }
+
+                // 3. Remove pending notifications tied to the removed campsite
+                val notifSnap = db.collection("notifications")
+                    .whereEqualTo("campsiteId", cleanCampsiteId)
+                    .get()
+                    .await()
+                for (notifDoc in notifSnap.documents) {
+                    operations.add { batch -> batch.delete(notifDoc.reference) }
+                }
+
+                // 4. Delete the campsite document
+                operations.add { batch -> batch.delete(siteRef) }
+
+                // 5. Write administrative campsite deletion audit entry
+                val auditEntry = AdminCampsiteDeletionLog(
+                    id = "del-${UUID.randomUUID().toString().take(8)}",
+                    adminId = admin.deviceId,
+                    adminName = admin.name.ifBlank { "Admin" },
+                    campsiteId = targetSite.id,
+                    campsiteName = targetSite.name,
+                    ownerId = targetSite.ownerId,
+                    timestampMillis = now,
+                    overrideUsed = requiresOverrideWarning,
+                    cancelledReservationIds = activeReservationIds,
+                    cleanedLotteryIds = affectedLotteryIds
+                )
+                operations.add { batch ->
+                    batch.set(db.collection("adminCampsiteDeletionLogs").document(auditEntry.id), auditEntry)
+                }
+
+                commitChunkedBatches(operations)
+
+                // Sync local state flows
+                if (activeReservationIds.isNotEmpty()) {
+                    val cancelledSet = activeReservationIds.toSet()
+                    _reservations.update { list ->
+                        list.map { res ->
+                            if (res.id in cancelledSet) {
+                                res.copy(status = ReservationStatus.CANCELLED, cancelledAtMillis = now)
+                            } else res
+                        }
+                    }
+                }
+                _lotteries.update { list ->
+                    list.filterNot { it.id in deletedLotteryIds }
+                        .map { updatedLotteriesMap[it.id] ?: it }
+                }
+                _notifications.update { list -> list.filterNot { it.campsiteId == cleanCampsiteId } }
+                _campsites.update { list -> list.filterNot { it.id == cleanCampsiteId } }
+                _adminCampsiteDeletionLogs.update { list ->
+                    if (list.none { it.id == auditEntry.id }) list + auditEntry else list
+                }
+            }.onSuccess {
+                onResult(Result.success(Unit))
+            }.onFailure { err ->
+                Log.e("FirestoreRepo", "Failed to remove campsite $cleanCampsiteId as admin", err)
+                onResult(Result.failure(err))
+            }
+        }
     }
 
     override suspend fun declineLotteryInvitation(notificationId: String, campsiteId: String) {

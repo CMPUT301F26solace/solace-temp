@@ -56,7 +56,7 @@ fun AdminMediaScreen(
     var removalReason by remember { mutableStateOf("") }
     var removalFeedback by remember { mutableStateOf<String?>(null) }
 
-    val isAuthorizedAdmin = profile.isAdmin || profile.role == UserRole.ADMIN
+    val isAuthorizedAdmin = profile.isAdmin && profile.role == UserRole.ADMIN
 
     Scaffold(
         topBar = {

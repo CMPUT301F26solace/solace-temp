@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import com.example.solace_temp.data.AppRepository
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import com.example.solace_temp.ui.theme.Neutral700
 import com.example.solace_temp.ui.theme.Neutral900
 import com.example.solace_temp.ui.theme.OwnerBackground
@@ -158,6 +159,7 @@ fun OwnerWaitlistScreen(
                                     SimpleDateFormat("MMM d, yyyy h:mm a", Locale.getDefault())
                                         .format(Date(it))
                                 } ?: "Not recorded (older entry)"
+                                val entrantName = profiles.find { it.deviceId == entrantId }?.name?.ifBlank { null } ?: entrantId
                                 Card(
                                     shape = SolaceCardShape,
                                     colors = solaceCardColors(),
@@ -165,10 +167,31 @@ fun OwnerWaitlistScreen(
                                     elevation = solaceCardElevation(),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Text("Entrant ID: $entrantId", color = Neutral900)
-                                        Text("Joined: $joinedLabel", color = Neutral700)
-                                        Text("Status: $status", color = Neutral700)
+                                    Column(
+                                        modifier = Modifier.padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = entrantName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Neutral900
+                                        )
+                                        Text(
+                                            text = "Entrant ID: $entrantId",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Neutral700
+                                        )
+                                        Text(
+                                            text = "Joined: $joinedLabel",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Neutral700
+                                        )
+                                        Text(
+                                            text = "Status: $status",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Neutral700
+                                        )
                                     }
                                 }
                             }

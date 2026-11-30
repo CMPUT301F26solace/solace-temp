@@ -24,6 +24,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -58,7 +59,8 @@ fun OwnerCalendarScreen(repository: AppRepository, onBack: () -> Unit) {
         set(Calendar.DAY_OF_MONTH, 1)
         add(Calendar.MONTH, monthOffset)
     }
-    val monthTitle = SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(month.time)
+    val locale = LocalConfiguration.current.locales[0]
+    val monthTitle = SimpleDateFormat("MMMM yyyy", locale).format(month.time)
     val startOffset = month.get(Calendar.DAY_OF_WEEK) - 1
     val daysInMonth = month.getActualMaximum(Calendar.DAY_OF_MONTH)
     val booked = campsite?.let { campsiteBookingsByDay(it.id, reservations) }.orEmpty()

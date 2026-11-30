@@ -11,6 +11,7 @@ package com.example.solace_temp.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,8 +26,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDateRangePickerState
@@ -45,13 +47,30 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import com.example.solace_temp.data.AppRepository
 import com.example.solace_temp.data.CampsiteFilter
+import com.example.solace_temp.ui.theme.CardSurface
+import com.example.solace_temp.ui.theme.HairlineBorder
+import com.example.solace_temp.ui.theme.Neutral500
+import com.example.solace_temp.ui.theme.Neutral600
+import com.example.solace_temp.ui.theme.Neutral700
+import com.example.solace_temp.ui.theme.Neutral900
+import com.example.solace_temp.ui.theme.OwnerBackground
+import com.example.solace_temp.ui.theme.SolaceCardShape
+import com.example.solace_temp.ui.theme.SolaceDivider
+import com.example.solace_temp.ui.theme.SolaceRed
+import com.example.solace_temp.ui.theme.SolaceTokens
+import com.example.solace_temp.ui.theme.TabularText
+import com.example.solace_temp.ui.theme.solaceCardBorder
+import com.example.solace_temp.ui.theme.solaceCardColors
+import com.example.solace_temp.ui.theme.solaceCardElevation
 
 // =========================================================================
 // CAMPSITE LIST SCREEN (Used by Entrant Search & Owner My Campsites)
@@ -108,12 +127,12 @@ fun CampsiteListScreen(
                         showDatePicker = false
                     }
                 ) {
-                    Text("Apply Dates")
+                    Text("Apply Dates", color = SolaceRed, fontWeight = FontWeight.SemiBold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showDatePicker = false }) {
-                    Text("Cancel")
+                    Text("Cancel", color = Neutral700)
                 }
             }
         ) {
@@ -127,8 +146,8 @@ fun CampsiteListScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFEDE8F8))
-            .padding(16.dp)
+            .background(OwnerBackground)
+            .padding(SolaceTokens.SpaceLG)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -139,6 +158,7 @@ fun CampsiteListScreen(
                 text = title,
                 style = MaterialTheme.typography.headlineMedium,
                 fontWeight = FontWeight.Bold,
+                color = Neutral900,
                 modifier = Modifier.weight(1f)
             )
             if (hasActiveFilters) {
@@ -151,39 +171,62 @@ fun CampsiteListScreen(
                     },
                     modifier = Modifier.testTag("clear_filters_button")
                 ) {
-                    Text("Clear Filters", color = Color(0xFFE11D48), fontWeight = FontWeight.Bold)
+                    Text("Clear Filters", color = SolaceRed, fontWeight = FontWeight.Bold)
                 }
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
+        val fieldColors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = CardSurface,
+            unfocusedContainerColor = CardSurface,
+            focusedBorderColor = SolaceRed,
+            unfocusedBorderColor = HairlineBorder,
+            focusedLabelColor = SolaceRed,
+            unfocusedLabelColor = Neutral600,
+            focusedTextColor = Neutral900,
+            unfocusedTextColor = Neutral900
+        )
+
         OutlinedTextField(
             value = locationQuery,
             onValueChange = { locationQuery = it },
             label = { Text("Location or Alberta park...") },
+            shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+            colors = fieldColors,
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("filter_location_input"),
             singleLine = true
         )
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(SolaceTokens.SpaceSM))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceSM),
             verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedButton(
                 onClick = { showDatePicker = true },
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                border = solaceCardBorder(),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = CardSurface,
+                    contentColor = Neutral900
+                ),
                 modifier = Modifier
                     .weight(1.4f)
                     .height(56.dp)
                     .testTag("filter_date_button")
             ) {
-                Icon(Icons.Default.DateRange, contentDescription = "Select Dates", modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Default.DateRange,
+                    contentDescription = "Select Dates",
+                    tint = SolaceRed,
+                    modifier = Modifier.size(18.dp)
+                )
                 Spacer(Modifier.width(6.dp))
                 val dateLabel = when {
                     startDateMillis != null && endDateMillis != null ->
@@ -191,7 +234,7 @@ fun CampsiteListScreen(
                     startDateMillis != null -> formatDateMillis(startDateMillis)
                     else -> "Any Dates"
                 }
-                Text(text = dateLabel, maxLines = 1)
+                Text(text = dateLabel, maxLines = 1, color = Neutral900)
             }
 
             OutlinedTextField(
@@ -202,6 +245,8 @@ fun CampsiteListScreen(
                     }
                 },
                 label = { Text("Guests") },
+                shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                colors = fieldColors,
                 modifier = Modifier
                     .weight(0.8f)
                     .testTag("filter_guests_input"),
@@ -209,12 +254,14 @@ fun CampsiteListScreen(
             )
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(SolaceTokens.SpaceMD))
 
         if (filtered.isEmpty()) {
             Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color.White),
+                shape = SolaceCardShape,
+                colors = solaceCardColors(),
+                border = solaceCardBorder(),
+                elevation = solaceCardElevation(),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("empty_filter_message")
@@ -222,9 +269,9 @@ fun CampsiteListScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(24.dp),
+                        .padding(SolaceTokens.SpaceXXL),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceSM)
                 ) {
                     Text(
                         text = if (hasActiveFilters) {
@@ -234,20 +281,21 @@ fun CampsiteListScreen(
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
+                        color = Neutral900,
                         textAlign = TextAlign.Center
                     )
                     if (hasActiveFilters) {
                         Text(
                             text = "Try adjusting your location, dates, or guest count, or clear all filters.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.Gray,
+                            color = Neutral600,
                             textAlign = TextAlign.Center
                         )
                     }
                 }
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceMD)) {
                 items(filtered, key = { it.id }) { site ->
                     val ratingLabel = if (site.rating > 0.0) {
                         "★ ${site.rating}"
@@ -255,25 +303,75 @@ fun CampsiteListScreen(
                         "Not yet rated"
                     }
                     Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
+                        shape = SolaceCardShape,
+                        colors = solaceCardColors(),
+                        border = solaceCardBorder(),
+                        elevation = solaceCardElevation(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onSelectCampsite(site.id) }
                     ) {
-                        Column(Modifier.padding(16.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(site.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text("$${site.pricePerNight.toInt()}/night", color = Color(0xFFE11D48), fontWeight = FontWeight.Bold)
+                                if (!site.imageUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = site.imageUrl,
+                                        contentDescription = "Campsite Image",
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentScale = ContentScale.Crop
+                                    )
+                                } else {
+                                    TopographicImageFallback(
+                                        modifier = Modifier.fillMaxSize(),
+                                        showLabel = false
+                                    )
+                                }
                             }
-                            Text(
-                                "📍 ${site.location.locationName} · Max ${site.maxOccupancy} guests · $ratingLabel"
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Text("Tap to view details & QR code →", style = MaterialTheme.typography.labelMedium, color = Color.Gray)
+
+                            SolaceDivider()
+
+                            Column(
+                                modifier = Modifier.padding(SolaceTokens.SpaceLG),
+                                verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceXS)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = site.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Neutral900,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(SolaceTokens.SpaceSM))
+                                    TabularText(
+                                        text = "$${site.pricePerNight.toInt()}/night",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = SolaceRed,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = "📍 ${site.location.locationName} · Max ${site.maxOccupancy} guests · $ratingLabel",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Neutral600
+                                )
+                                Text(
+                                    text = "Tap to view details & QR code →",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Neutral500
+                                )
+                            }
                         }
                     }
                 }

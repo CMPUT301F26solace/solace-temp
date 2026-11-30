@@ -754,7 +754,10 @@ fun CampsiteDetailsScreen(
                     }
                     onDispose { unsubscribe() }
                 }
-                val siteReviews = (publishedReviews + allCampsiteReviews).filter { it.campsiteId == campsite.id && !it.isRemoved }
+                val removedReviewIds = allCampsiteReviews.asSequence().filter { it.isRemoved }.map { it.id }.toSet()
+                val siteReviews = (publishedReviews + allCampsiteReviews)
+                    .filter { it.campsiteId == campsite.id && !it.isRemoved && it.id !in removedReviewIds }
+                    .distinctBy { it.id.ifBlank { "${it.campsiteId}_${it.authorId}" } }
                 var reviewToRemove by remember { mutableStateOf<CampsiteReview?>(null) }
                 var reviewRemovalReason by remember { mutableStateOf("") }
                 var reviewRemovalError by remember { mutableStateOf<String?>(null) }
@@ -847,7 +850,7 @@ fun CampsiteDetailsScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 style = MaterialTheme.typography.bodySmall
                                             )
-                                            if (review in allCampsiteReviews && (profile.isAdmin || profile.role == UserRole.ADMIN)) {
+                                            if (profile.isAdmin && profile.role == UserRole.ADMIN) {
                                                 TextButton(
                                                     onClick = {
                                                         reviewRemovalReason = ""

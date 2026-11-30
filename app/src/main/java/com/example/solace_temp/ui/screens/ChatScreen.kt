@@ -317,12 +317,12 @@ fun ChatScreen(
     }
 
     val ownerProfile = remember(profiles, currentProfile, ownerId) {
-        profiles.firstOrNull { it.deviceId == ownerId }
-            ?: currentProfile.takeIf { it.deviceId == ownerId }
+        currentProfile.takeIf { it.deviceId == ownerId }
+            ?: profiles.firstOrNull { it.deviceId == ownerId }
     }
     val entrantProfile = remember(profiles, currentProfile, entrantId) {
-        profiles.firstOrNull { it.deviceId == entrantId }
-            ?: currentProfile.takeIf { it.deviceId == entrantId }
+        currentProfile.takeIf { it.deviceId == entrantId }
+            ?: profiles.firstOrNull { it.deviceId == entrantId }
     }
 
     val resolvedReservationId = remember(reservationId, conversationMessages) {
@@ -591,7 +591,8 @@ fun ChatScreen(
                                     val senderProfile = when (senderId) {
                                         ownerId -> ownerProfile
                                         entrantId -> entrantProfile
-                                        else -> profiles.firstOrNull { it.deviceId == senderId }
+                                        else -> currentProfile.takeIf { it.deviceId == senderId }
+                                            ?: profiles.firstOrNull { it.deviceId == senderId }
                                     }
                                     val isSenderOwner = msg.senderRole == UserRole.CAMPSITE_OWNER || senderId == ownerId
                                     val senderName = when {
@@ -1037,6 +1038,7 @@ private fun UserAvatarCircle(
             .joinToString("")
             .ifBlank { "?" }
     }
+    var loadFailed by remember(imageUrl) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -1046,11 +1048,16 @@ private fun UserAvatarCircle(
             .border(SolaceTokens.HairlineWidth, HairlineBorder, CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        if (!imageUrl.isNullOrBlank()) {
+        if (!imageUrl.isNullOrBlank() && !loadFailed) {
             AsyncImage(
-                model = imageUrl,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(imageUrl)
+                    .crossfade(true)
+                    .build(),
                 contentDescription = "$name avatar",
                 contentScale = ContentScale.Crop,
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
                 modifier = Modifier.fillMaxSize()
             )
         } else {

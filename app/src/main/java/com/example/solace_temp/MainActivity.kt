@@ -153,13 +153,18 @@ fun SolaceCampsiteApp() {
     }
 
     // Automatically jump to the first tab of the new role when switching roles, and guard against unauthorized Admin role when !isAdmin
+    var previousRoleState by remember { mutableStateOf<Pair<UserRole, Boolean>?>(null) }
     LaunchedEffect(profile.role, profile.isAdmin) {
         if (!profile.isAdmin && profile.role == UserRole.ADMIN) {
             repository.switchRole(UserRole.ENTRANT)
         } else {
-            navController.navigate(navItems.first().route) {
-                popUpTo(0)
+            val currentRoleState = profile.role to profile.isAdmin
+            if (previousRoleState != null && previousRoleState != currentRoleState) {
+                navController.navigate(navItems.first().route) {
+                    popUpTo(0)
+                }
             }
+            previousRoleState = currentRoleState
         }
     }
 
@@ -207,12 +212,28 @@ fun SolaceCampsiteApp() {
                         unseenNotificationCount = unseenCount,
                         unreadMessageCount = unreadMessageCount,
                         onSelectItem = { item ->
+                            if (currentRoute == item.route) return@SolaceFloatingBottomBar
+
+                            val firstRoute = navItems.first().route
+                            val shouldPopToRoot = item == selectedNavItem || item == navItems.first()
+                            if (shouldPopToRoot && navController.popBackStack(item.route, inclusive = false)) {
+                                return@SolaceFloatingBottomBar
+                            }
+
+                            val hasFirstInBackStack =
+                                runCatching { navController.getBackStackEntry(firstRoute) }.isSuccess
                             navController.navigate(item.route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
+                                if (hasFirstInBackStack) {
+                                    popUpTo(firstRoute) {
+                                        saveState = true
+                                    }
+                                } else {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
                                 }
                                 launchSingleTop = true
-                                restoreState = true
+                                restoreState = (item != navItems.first() && item != selectedNavItem)
                             }
                         }
                     )
@@ -472,13 +493,6 @@ fun SolaceCampsiteApp() {
                 }
 
                 // SHARED PROFILE & CAMPSITE DETAILS ROUTES
-                composable(BottomNavItem.ProfileTab.route) {
-                    ProfileAndRoleScreen(
-                        repository = repository,
-                        onNavigateToPolicy = { navController.navigate("policy_and_guidelines") },
-                        onNavigateToReservations = { navController.navigate(AppScreen.EntrantReservations.route) }
-                    )
-                }
                 composable("policy_and_guidelines") {
                     PolicyAndGuidelinesScreen(
                         onBack = { navController.popBackStack() }

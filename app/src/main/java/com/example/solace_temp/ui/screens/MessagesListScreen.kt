@@ -54,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.solace_temp.data.AppRepository
 import com.example.solace_temp.models.Campsite
 import com.example.solace_temp.models.ConversationSummary
@@ -544,6 +546,7 @@ private fun InboxAvatarCircle(
             .joinToString("")
             .ifBlank { "?" }
     }
+    var loadFailed by remember(imageUrl) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -553,11 +556,16 @@ private fun InboxAvatarCircle(
             .border(SolaceTokens.HairlineWidth, HairlineBorder, CircleShape),
         contentAlignment = Alignment.Center
     ) {
-        if (!imageUrl.isNullOrBlank()) {
+        if (!imageUrl.isNullOrBlank() && !loadFailed) {
             AsyncImage(
-                model = imageUrl,
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(imageUrl)
+                    .crossfade(true)
+                    .build(),
                 contentDescription = "$name avatar",
                 contentScale = ContentScale.Crop,
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
