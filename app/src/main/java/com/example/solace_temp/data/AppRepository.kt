@@ -9,6 +9,7 @@
  */
 package com.example.solace_temp.data
 
+import android.content.Context
 import android.net.Uri
 import com.example.solace_temp.models.*
 import com.example.solace_temp.ui.screens.isCampsiteAvailableForLottery
@@ -36,6 +37,29 @@ import kotlin.coroutines.resume
  */
 fun interface WaitingListErrorCallback {
     fun onResult(error: String?)
+}
+
+/**
+ * Toggles [userId] within `reactions[emoji]` and removes the emoji entry if the list becomes empty.
+ */
+internal fun toggleReactionMap(
+    reactions: Map<String, List<String>>,
+    emoji: String,
+    userId: String
+): Map<String, List<String>> {
+    val updated = reactions.mapValues { it.value.toMutableList() }.toMutableMap()
+    val users = updated[emoji]?.toMutableList() ?: mutableListOf()
+    if (userId in users) {
+        users.removeAll { it == userId }
+    } else {
+        users.add(userId)
+    }
+    if (users.isEmpty()) {
+        updated.remove(emoji)
+    } else {
+        updated[emoji] = users
+    }
+    return updated.mapValues { it.value.toList() }
 }
 
 interface AppRepository {
@@ -182,6 +206,61 @@ interface AppRepository {
         reservationId: String,
         ownerId: String,
         entrantId: String
+    ) {}
+
+    /**
+     * Sends a 2-way direct message (text, GIF, or image) between a campsite owner and an entrant.
+     */
+    fun sendDirectMessage(
+        ownerId: String,
+        ownerName: String,
+        entrantId: String,
+        entrantName: String,
+        senderId: String,
+        senderRole: UserRole,
+        campsiteId: String,
+        campsiteName: String,
+        reservationId: String = "",
+        reservationStatus: ReservationStatus = ReservationStatus.ACTIVE,
+        messageType: MessageType = MessageType.TEXT,
+        messageText: String = "",
+        mediaUrl: String? = null,
+        mediaPreviewUrl: String? = null,
+        onResult: (Result<OwnerEntrantMessage>) -> Unit = {}
+    ) {
+        onResult(
+            Result.failure(
+                UnsupportedOperationException("Direct messaging is not supported by this repository.")
+            )
+        )
+    }
+
+    /**
+     * Uploads a local chat image URI and returns the hosted download URL.
+     */
+    fun uploadChatImage(
+        context: Context,
+        imageUri: Uri,
+        onResult: (Result<String>) -> Unit
+    ) {
+        onResult(Result.success(imageUri.toString()))
+    }
+
+    /**
+     * Toggles an emoji reaction from [userId] on the specified message.
+     */
+    fun toggleMessageReaction(
+        messageId: String,
+        emoji: String,
+        userId: String
+    ) {}
+
+    /**
+     * Marks all unread messages in [conversationId] sent by someone other than [readerId] as READ.
+     */
+    fun markConversationRead(
+        conversationId: String,
+        readerId: String
     ) {}
 
     /**
@@ -1189,6 +1268,107 @@ object MockAppRepository : AppRepository {
             timestampMillis = System.currentTimeMillis()
         )
         _adminAuditLogs.update { it + entry }
+    }
+
+    override fun sendDirectMessage(
+        ownerId: String,
+        ownerName: String,
+        entrantId: String,
+        entrantName: String,
+        senderId: String,
+        senderRole: UserRole,
+        campsiteId: String,
+        campsiteName: String,
+        reservationId: String,
+        reservationStatus: ReservationStatus,
+        messageType: MessageType,
+        messageText: String,
+        mediaUrl: String?,
+        mediaPreviewUrl: String?,
+        onResult: (Result<OwnerEntrantMessage>) -> Unit
+    ) {
+        val trimmedText = messageText.trim()
+        when {
+            ownerId.isBlank() || entrantId.isBlank() || senderId.isBlank() -> {
+                onResult(Result.failure(IllegalArgumentException("Owner, entrant, and sender IDs are required.")))
+                return
+            }
+            messageType == MessageType.TEXT && trimmedText.isBlank() -> {
+                onResult(Result.failure(IllegalArgumentException("Message text cannot be empty.")))
+                return
+            }
+            (messageType == MessageType.GIF || messageType == MessageType.IMAGE) && mediaUrl.isNullOrBlank() -> {
+                onResult(Result.failure(IllegalArgumentException("Media URL is required for ${messageType.name} messages.")))
+                return
+            }
+        }
+
+        val message = OwnerEntrantMessage(
+            id = "msg-${UUID.randomUUID().toString().take(12)}",
+            ownerId = ownerId,
+            ownerName = ownerName,
+            entrantId = entrantId,
+            entrantName = entrantName,
+            campsiteId = campsiteId,
+            campsiteName = campsiteName,
+            reservationId = reservationId,
+            reservationStatus = reservationStatus,
+            messageText = trimmedText,
+            timestampMillis = System.currentTimeMillis(),
+            status = MessageDeliveryStatus.SENT,
+            conversationId = buildConversationId(ownerId, entrantId),
+            senderId = senderId,
+            senderRole = senderRole,
+            messageType = messageType,
+            mediaUrl = mediaUrl,
+            mediaPreviewUrl = mediaPreviewUrl,
+            reactions = emptyMap(),
+            hasReservationContext = reservationId.isNotBlank()
+        )
+        _ownerEntrantMessages.update { list ->
+            if (list.none { it.id == message.id }) list + message else list
+        }
+        onResult(Result.success(message))
+    }
+
+    override fun uploadChatImage(
+        context: Context,
+        imageUri: Uri,
+        onResult: (Result<String>) -> Unit
+    ) {
+        onResult(Result.success(imageUri.toString()))
+    }
+
+    override fun toggleMessageReaction(
+        messageId: String,
+        emoji: String,
+        userId: String
+    ) {
+        if (messageId.isBlank() || emoji.isBlank() || userId.isBlank()) return
+        _ownerEntrantMessages.update { list ->
+            list.map { msg ->
+                if (msg.id == messageId) {
+                    msg.copy(reactions = toggleReactionMap(msg.reactions, emoji, userId))
+                } else msg
+            }
+        }
+    }
+
+    override fun markConversationRead(
+        conversationId: String,
+        readerId: String
+    ) {
+        if (conversationId.isBlank() || readerId.isBlank()) return
+        _ownerEntrantMessages.update { list ->
+            list.map { msg ->
+                if (msg.effectiveConversationId() == conversationId &&
+                    msg.effectiveSenderId() != readerId &&
+                    msg.status != MessageDeliveryStatus.READ
+                ) {
+                    msg.copy(status = MessageDeliveryStatus.READ)
+                } else msg
+            }
+        }
     }
 
 

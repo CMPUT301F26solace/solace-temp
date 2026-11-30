@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Email
@@ -115,6 +117,7 @@ import java.util.Locale
 fun OwnerReservationsScreen(
     repository: AppRepository,
     initialCampsiteId: String? = null,
+    onMessageEntrant: (ownerId: String, entrantId: String, campsiteId: String, reservationId: String) -> Unit = { _, _, _, _ -> },
     onBack: () -> Unit
 ) {
     val profile by repository.currentProfile.collectAsState()
@@ -382,6 +385,15 @@ fun OwnerReservationsScreen(
                             displayStatus = displayStatus,
                             isCancellable = isCancellable,
                             onCardClick = { selectedForDetails = booking },
+                            onMessageClick = {
+                                val resolvedOwnerId = site?.ownerId?.ifBlank { null } ?: profile.deviceId
+                                onMessageEntrant(
+                                    resolvedOwnerId,
+                                    booking.entrantId,
+                                    booking.campsiteId,
+                                    booking.id
+                                )
+                            },
                             onCancelClick = {
                                 cancelReason = ""
                                 bookingPendingCancel = booking
@@ -455,6 +467,37 @@ fun OwnerReservationsScreen(
                         DetailRow(
                             label = "Cancelled At",
                             value = formatTimestampMillis(cancelledAt)
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedButton(
+                        onClick = {
+                            val resolvedOwnerId = site?.ownerId?.ifBlank { null } ?: profile.deviceId
+                            selectedForDetails = null
+                            onMessageEntrant(
+                                resolvedOwnerId,
+                                booking.entrantId,
+                                booking.campsiteId,
+                                booking.id
+                            )
+                        },
+                        shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                        border = BorderStroke(1.dp, SolaceRed.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = SolaceRed),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("detail_message_entrant_${booking.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Message Entrant",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }
@@ -643,6 +686,7 @@ private fun OwnerReservationCard(
     displayStatus: OwnerReservationDisplayStatus,
     isCancellable: Boolean,
     onCardClick: () -> Unit,
+    onMessageClick: () -> Unit,
     onCancelClick: () -> Unit
 ) {
     val campsiteName = site?.name?.ifBlank { null } ?: booking.campsiteName.ifBlank { "Campsite" }
@@ -683,30 +727,63 @@ private fun OwnerReservationCard(
                 OwnerReservationStatusPill(displayStatus)
             }
 
-            // Entrant details
+            // Entrant details + Message button (available for Current, Past, and Cancelled)
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceXS)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Person,
-                    contentDescription = null,
-                    tint = Neutral500,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = entrantPrimary,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Neutral900
-                )
-                if (entrantProfile != null && entrantProfile.name.isNotBlank() && booking.entrantId.isNotBlank()) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceXS)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Person,
+                        contentDescription = null,
+                        tint = Neutral500,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
-                        text = "(${booking.entrantId})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Neutral500,
+                        text = entrantPrimary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Neutral900,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (entrantProfile != null && entrantProfile.name.isNotBlank() && booking.entrantId.isNotBlank()) {
+                        Text(
+                            text = "(${booking.entrantId})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Neutral500,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.width(SolaceTokens.SpaceSM))
+                OutlinedButton(
+                    onClick = onMessageClick,
+                    shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                    border = BorderStroke(1.dp, SolaceRed.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SolaceRed),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .height(32.dp)
+                        .testTag("message_entrant_${booking.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Message",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }

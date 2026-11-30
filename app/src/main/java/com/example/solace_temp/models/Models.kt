@@ -500,7 +500,20 @@ enum class MessageDeliveryStatus {
 }
 
 /**
- * Represents a direct message sent between a campsite owner and an entrant with a reservation.
+ * Enum defining the content type of a direct message.
+ */
+enum class MessageType {
+    TEXT, GIF, IMAGE
+}
+
+/**
+ * Computes the deterministic conversation identifier for a direct thread between an owner and entrant.
+ */
+fun buildConversationId(ownerId: String, entrantId: String): String =
+    "${ownerId.trim()}_${entrantId.trim()}"
+
+/**
+ * Represents a direct message sent between a campsite owner and an entrant.
  *
  * @property id Unique identifier for the message.
  * @property ownerId Device ID of the campsite owner.
@@ -509,11 +522,19 @@ enum class MessageDeliveryStatus {
  * @property entrantName Display name of the entrant.
  * @property campsiteId Identifier of the relevant campsite.
  * @property campsiteName Name of the relevant campsite.
- * @property reservationId Identifier of the associated reservation.
+ * @property reservationId Identifier of the associated reservation (empty for pre-booking inquiries).
  * @property reservationStatus Status of the associated reservation.
  * @property messageText The text content of the message.
  * @property timestampMillis Epoch timestamp in milliseconds when the message was sent.
  * @property status Delivery status ([MessageDeliveryStatus.SENT], [MessageDeliveryStatus.DELIVERED], or [MessageDeliveryStatus.READ]).
+ * @property conversationId Deterministic thread ID (`"${ownerId}_${entrantId}"`).
+ * @property senderId Device ID of the user who sent this message.
+ * @property senderRole [UserRole] of the user who sent this message.
+ * @property messageType Content type of the message ([MessageType.TEXT], [MessageType.GIF], or [MessageType.IMAGE]).
+ * @property mediaUrl Full media URL for [MessageType.GIF] or [MessageType.IMAGE] messages.
+ * @property mediaPreviewUrl Lightweight preview URL for [MessageType.GIF] or [MessageType.IMAGE] messages.
+ * @property reactions Map of emoji string to list of user device IDs who reacted with that emoji.
+ * @property hasReservationContext True if this message is tied to an existing reservation.
  */
 data class OwnerEntrantMessage(
     val id: String = "",
@@ -527,7 +548,57 @@ data class OwnerEntrantMessage(
     val reservationStatus: ReservationStatus = ReservationStatus.ACTIVE,
     val messageText: String = "",
     val timestampMillis: Long = System.currentTimeMillis(),
-    val status: MessageDeliveryStatus = MessageDeliveryStatus.READ
+    val status: MessageDeliveryStatus = MessageDeliveryStatus.READ,
+    val conversationId: String = "",
+    val senderId: String = "",
+    val senderRole: UserRole = UserRole.CAMPSITE_OWNER,
+    val messageType: MessageType = MessageType.TEXT,
+    val mediaUrl: String? = null,
+    val mediaPreviewUrl: String? = null,
+    val reactions: Map<String, List<String>> = emptyMap(),
+    val hasReservationContext: Boolean = true
+) {
+    /** Returns the deterministic conversation ID, falling back to `ownerId_entrantId` for legacy records. */
+    fun effectiveConversationId(): String =
+        conversationId.ifBlank { buildConversationId(ownerId, entrantId) }
+
+    /** Returns the sender's device ID, falling back to ownerId/entrantId based on [senderRole] for legacy records. */
+    fun effectiveSenderId(): String =
+        senderId.ifBlank { if (senderRole == UserRole.CAMPSITE_OWNER) ownerId else entrantId }
+
+    companion object {
+        fun conversationIdFor(ownerId: String, entrantId: String): String =
+            buildConversationId(ownerId, entrantId)
+    }
+}
+
+/**
+ * Summarizes a direct-messaging conversation thread for inbox listing.
+ *
+ * @property conversationId Deterministic thread ID (`"${ownerId}_${entrantId}"`).
+ * @property ownerId Device ID of the campsite owner.
+ * @property ownerName Display name of the campsite owner.
+ * @property entrantId Device ID of the entrant.
+ * @property entrantName Display name of the entrant.
+ * @property campsiteId Identifier of the relevant campsite.
+ * @property campsiteName Name of the relevant campsite.
+ * @property lastMessage Preview text of the latest message in the thread.
+ * @property lastMessageType [MessageType] of the latest message.
+ * @property lastTimestampMillis Epoch timestamp in milliseconds of the latest message.
+ * @property unreadCount Number of unread messages for the current reader.
+ */
+data class ConversationSummary(
+    val conversationId: String = "",
+    val ownerId: String = "",
+    val ownerName: String = "",
+    val entrantId: String = "",
+    val entrantName: String = "",
+    val campsiteId: String = "",
+    val campsiteName: String = "",
+    val lastMessage: String = "",
+    val lastMessageType: MessageType = MessageType.TEXT,
+    val lastTimestampMillis: Long = 0L,
+    val unreadCount: Int = 0
 )
 
 /**

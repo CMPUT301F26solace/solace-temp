@@ -102,11 +102,13 @@ fun SolaceCampsiteApp() {
 
     val lotteries by repository.lotteries.collectAsState()
     val notifications by repository.notifications.collectAsState()
+    val allMessages by repository.ownerEntrantMessages.collectAsState()
 
     val entrantNotifications = notifications.filter {
         it.recipientId.isBlank() || it.recipientId == profile.deviceId
     }
     val unseenCount = NotificationPreferenceRules.unreadBadgeCount(profile, entrantNotifications)
+    val unreadMessageCount = computeUnreadMessageCount(allMessages, profile)
 
     // Request notification runtime permission on Android 13+ (API 33+)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -177,40 +179,44 @@ fun SolaceCampsiteApp() {
             bottomBar = {
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val currentRoute = navBackStackEntry?.destination?.route
+                val hideBottomBar = currentRoute?.startsWith("chat/") == true
 
-                val selectedNavItem = navItems.find { it.route == currentRoute }
-                    ?: when {
-                        currentRoute == "policy_and_guidelines" ->
-                            navItems.find { it == BottomNavItem.ProfileTab } ?: navItems.first()
-                        currentRoute?.startsWith("profile_details") == true ->
-                            navItems.find { it == BottomNavItem.AdminProfiles } ?: navItems.first()
-                        currentRoute?.startsWith("campsite_reservation") == true ->
-                            navItems.find { it == BottomNavItem.EntrantNotifications } ?: navItems.first()
-                        currentRoute?.startsWith("lottery") == true ||
-                            currentRoute?.startsWith("owner_waitlist") == true ||
-                            currentRoute == AppScreen.OwnerSentNotifications.route ->
-                            navItems.find { it == BottomNavItem.OwnerLottery } ?: navItems.first()
-                        currentRoute?.startsWith("owner_reservations") == true ->
-                            navItems.find { it == BottomNavItem.OwnerCampsites } ?: navItems.first()
-                        currentRoute?.startsWith("entrant_lottery_details") == true -> navItems.find {
-                            it == BottomNavItem.EntrantNotifications } ?: navItems.first()
-                        else -> navItems.first()
-                    }
-
-                SolaceFloatingBottomBar(
-                    navItems = navItems,
-                    selectedItem = selectedNavItem,
-                    unseenNotificationCount = unseenCount,
-                    onSelectItem = { item ->
-                        navController.navigate(item.route) {
-                            popUpTo(navController.graph.findStartDestination().id) {
-                                saveState = true
-                            }
-                            launchSingleTop = true
-                            restoreState = true
+                if (!hideBottomBar) {
+                    val selectedNavItem = navItems.find { it.route == currentRoute }
+                        ?: when {
+                            currentRoute == "policy_and_guidelines" ->
+                                navItems.find { it == BottomNavItem.ProfileTab } ?: navItems.first()
+                            currentRoute?.startsWith("profile_details") == true ->
+                                navItems.find { it == BottomNavItem.AdminProfiles } ?: navItems.first()
+                            currentRoute?.startsWith("campsite_reservation") == true ->
+                                navItems.find { it == BottomNavItem.EntrantNotifications } ?: navItems.first()
+                            currentRoute?.startsWith("lottery") == true ||
+                                currentRoute?.startsWith("owner_waitlist") == true ||
+                                currentRoute == AppScreen.OwnerSentNotifications.route ->
+                                navItems.find { it == BottomNavItem.OwnerLottery } ?: navItems.first()
+                            currentRoute?.startsWith("owner_reservations") == true ->
+                                navItems.find { it == BottomNavItem.OwnerCampsites } ?: navItems.first()
+                            currentRoute?.startsWith("entrant_lottery_details") == true -> navItems.find {
+                                it == BottomNavItem.EntrantNotifications } ?: navItems.first()
+                            else -> navItems.first()
                         }
-                    }
-                )
+
+                    SolaceFloatingBottomBar(
+                        navItems = navItems,
+                        selectedItem = selectedNavItem,
+                        unseenNotificationCount = unseenCount,
+                        unreadMessageCount = unreadMessageCount,
+                        onSelectItem = { item ->
+                            navController.navigate(item.route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
+                    )
+                }
             }
         ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
@@ -227,17 +233,56 @@ fun SolaceCampsiteApp() {
                         onSelectCampsite = { id -> navController.navigate("campsite_details/$id") }
                     )
                 }
-                composable(BottomNavItem.EntrantSearch.route) {
-                    CampsiteListScreen(
-                        title = "Search & Filter Campsites",
-                        repository = repository,
-                        onSelectCampsite = { id -> navController.navigate("campsite_details/$id") }
-                    )
-                }
                 composable(BottomNavItem.EntrantQrScan.route) {
                     QrScanScreen(
                         repository = repository,
                         onOpenCampsite = { id -> navController.navigate("campsite_details/$id") }
+                    )
+                }
+
+                // SHARED DIRECT MESSAGING ROUTES (Owners & Entrants)
+                composable(BottomNavItem.Messages.route) {
+                    MessagesListScreen(
+                        repository = repository,
+                        onOpenChat = { ownerId, entrantId, campsiteId ->
+                            navController.navigate(
+                                AppScreen.Chat.createRoute(
+                                    ownerId = ownerId,
+                                    entrantId = entrantId,
+                                    campsiteId = campsiteId
+                                )
+                            )
+                        }
+                    )
+                }
+                composable(
+                    route = AppScreen.Chat.route,
+                    arguments = listOf(
+                        navArgument("ownerId") { type = NavType.StringType },
+                        navArgument("entrantId") { type = NavType.StringType },
+                        navArgument("campsiteId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        },
+                        navArgument("reservationId") {
+                            type = NavType.StringType
+                            nullable = true
+                            defaultValue = null
+                        }
+                    )
+                ) { backStackEntry ->
+                    val ownerId = backStackEntry.arguments?.getString("ownerId").orEmpty()
+                    val entrantId = backStackEntry.arguments?.getString("entrantId").orEmpty()
+                    val campsiteId = backStackEntry.arguments?.getString("campsiteId")
+                    val reservationId = backStackEntry.arguments?.getString("reservationId")
+                    ChatScreen(
+                        ownerId = ownerId,
+                        entrantId = entrantId,
+                        campsiteId = campsiteId,
+                        reservationId = reservationId,
+                        repository = repository,
+                        onBack = { navController.popBackStack() }
                     )
                 }
 
@@ -374,8 +419,18 @@ fun SolaceCampsiteApp() {
                     val campsiteId = backStackEntry.arguments?.getString("campsiteId")
                     OwnerReservationsScreen(
                         repository = repository,
-                        onBack = { navController.popBackStack() },
-                        initialCampsiteId = campsiteId
+                        initialCampsiteId = campsiteId,
+                        onMessageEntrant = { ownerId, entrantId, targetCampsiteId, reservationId ->
+                            navController.navigate(
+                                AppScreen.Chat.createRoute(
+                                    ownerId = ownerId,
+                                    entrantId = entrantId,
+                                    campsiteId = targetCampsiteId,
+                                    reservationId = reservationId
+                                )
+                            )
+                        },
+                        onBack = { navController.popBackStack() }
                     )
                 }
                 composable(AppScreen.OwnerCalendar.route) {
@@ -444,6 +499,15 @@ fun SolaceCampsiteApp() {
                         },
                         onOpenReservations = { targetCampsiteId ->
                             navController.navigate(AppScreen.OwnerReservations.createRoute(targetCampsiteId))
+                        },
+                        onMessageOwner = { ownerId, entrantId, targetCampsiteId ->
+                            navController.navigate(
+                                AppScreen.Chat.createRoute(
+                                    ownerId = ownerId,
+                                    entrantId = entrantId,
+                                    campsiteId = targetCampsiteId
+                                )
+                            )
                         }
                     )
                 }
