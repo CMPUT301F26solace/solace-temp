@@ -44,6 +44,21 @@ sealed class AppScreen(val route: String) {
             else "owner_reservations?campsiteId=${Uri.encode(campsiteId)}"
     }
     object OwnerSentNotifications : AppScreen("owner_sent_notifications")
+    object Chat : AppScreen("chat/{ownerId}/{entrantId}?campsiteId={campsiteId}&reservationId={reservationId}") {
+        fun createRoute(
+            ownerId: String,
+            entrantId: String,
+            campsiteId: String? = null,
+            reservationId: String? = null
+        ): String {
+            val base = "chat/${Uri.encode(ownerId)}/${Uri.encode(entrantId)}"
+            val params = buildList {
+                if (!campsiteId.isNullOrBlank()) add("campsiteId=${Uri.encode(campsiteId)}")
+                if (!reservationId.isNullOrBlank()) add("reservationId=${Uri.encode(reservationId)}")
+            }
+            return if (params.isEmpty()) base else "$base?${params.joinToString("&")}"
+        }
+    }
 }
 
 // =========================================================================

@@ -23,6 +23,8 @@ import com.example.solace_temp.models.CampsiteReview
 import com.example.solace_temp.models.CancellationOutcome
 import com.example.solace_temp.models.Lottery
 import com.example.solace_temp.models.MediaEntityType
+import com.example.solace_temp.models.MessageDeliveryStatus
+import com.example.solace_temp.models.MessageType
 import com.example.solace_temp.models.NotificationChannel
 import com.example.solace_temp.models.NotificationDeliveryStatus
 import com.example.solace_temp.models.NotificationType
@@ -33,6 +35,7 @@ import com.example.solace_temp.models.ReservationStatus
 import com.example.solace_temp.models.SystemNotificationLog
 import com.example.solace_temp.models.UploadedMediaAsset
 import com.example.solace_temp.models.UserRole
+import com.example.solace_temp.models.buildConversationId
 import com.example.solace_temp.models.isUpcomingAndCancellable
 import com.example.solace_temp.ui.screens.isCampsiteAvailableForLottery
 import com.example.solace_temp.validation.WaitingListException
@@ -40,7 +43,11 @@ import com.example.solace_temp.validation.WaitingListRules
 import com.example.solace_temp.validation.WaitlistNotificationRules
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -210,6 +217,8 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     private val _sentBroadcastsError = MutableStateFlow<String?>(null)
     override val sentBroadcastsError: StateFlow<String?> = _sentBroadcastsError.asStateFlow()
 
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     private val _adminAuditLogs = MutableStateFlow<List<AdminAuditAccessLog>>(emptyList())
     override val adminAuditLogs: StateFlow<List<AdminAuditAccessLog>> = _adminAuditLogs.asStateFlow()
 
@@ -229,7 +238,15 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             targetEntrantId = entrantId,
             timestampMillis = System.currentTimeMillis()
         )
-        _adminAuditLogs.update { it + entry }
+        _adminAuditLogs.update { list ->
+            if (list.none { it.id == entry.id }) listOf(entry) + list else list
+        }
+        db.collection("adminAuditLogs")
+            .document(entry.id)
+            .set(entry)
+            .addOnFailureListener { error ->
+                Log.e("FirestoreRepo", "Failed to persist admin audit log ${entry.id}", error)
+            }
     }
 
     init {
@@ -241,6 +258,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         listenToNotifications()
         listenToOwnerEntrantMessages()
         listenToSentBroadcasts()
+        listenToAdminAuditLogs()
     }
 
     /** Sets up a Firestore listener for the current user's profile document. */
@@ -480,8 +498,200 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         db.collection("ownerEntrantMessages")
             .addSnapshotListener { snapshot, error ->
                 if (error != null || snapshot == null) return@addSnapshotListener
-                _ownerEntrantMessages.value = snapshot.toObjects(OwnerEntrantMessage::class.java)
+                _ownerEntrantMessages.value = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(OwnerEntrantMessage::class.java)?.let { msg ->
+                        msg.copy(
+                            id = msg.id.ifBlank { doc.id },
+                            conversationId = msg.conversationId.ifBlank {
+                                buildConversationId(msg.ownerId, msg.entrantId)
+                            }
+                        )
+                    }
+                }.sortedBy { it.timestampMillis }
             }
+    }
+
+    /** Sets up a Firestore listener for the adminAuditLogs collection. */
+    private fun listenToAdminAuditLogs() {
+        db.collection("adminAuditLogs")
+            .addSnapshotListener { snapshot, error ->
+                if (error != null || snapshot == null) return@addSnapshotListener
+                _adminAuditLogs.value = snapshot.documents.mapNotNull { doc ->
+                    doc.toObject(AdminAuditAccessLog::class.java)?.let { log ->
+                        log.copy(id = log.id.ifBlank { doc.id })
+                    }
+                }.sortedByDescending { it.timestampMillis }
+            }
+    }
+
+    /**
+     * Sends a 2-way direct message between a campsite owner and an entrant and persists it to Firestore.
+     */
+    override fun sendDirectMessage(
+        ownerId: String,
+        ownerName: String,
+        entrantId: String,
+        entrantName: String,
+        senderId: String,
+        senderRole: UserRole,
+        campsiteId: String,
+        campsiteName: String,
+        reservationId: String,
+        reservationStatus: ReservationStatus,
+        messageType: MessageType,
+        messageText: String,
+        mediaUrl: String?,
+        mediaPreviewUrl: String?,
+        onResult: (Result<OwnerEntrantMessage>) -> Unit
+    ) {
+        val trimmedText = messageText.trim()
+        when {
+            ownerId.isBlank() || entrantId.isBlank() || senderId.isBlank() -> {
+                onResult(Result.failure(IllegalArgumentException("Owner, entrant, and sender IDs are required.")))
+                return
+            }
+            messageType == MessageType.TEXT && trimmedText.isBlank() -> {
+                onResult(Result.failure(IllegalArgumentException("Message text cannot be empty.")))
+                return
+            }
+            (messageType == MessageType.GIF || messageType == MessageType.IMAGE) && mediaUrl.isNullOrBlank() -> {
+                onResult(Result.failure(IllegalArgumentException("Media URL is required for ${messageType.name} messages.")))
+                return
+            }
+        }
+
+        val msgId = "msg-${UUID.randomUUID().toString().take(12)}"
+        val message = OwnerEntrantMessage(
+            id = msgId,
+            ownerId = ownerId,
+            ownerName = ownerName,
+            entrantId = entrantId,
+            entrantName = entrantName,
+            campsiteId = campsiteId,
+            campsiteName = campsiteName,
+            reservationId = reservationId,
+            reservationStatus = reservationStatus,
+            messageText = trimmedText,
+            timestampMillis = System.currentTimeMillis(),
+            status = MessageDeliveryStatus.SENT,
+            conversationId = buildConversationId(ownerId, entrantId),
+            senderId = senderId,
+            senderRole = senderRole,
+            messageType = messageType,
+            mediaUrl = mediaUrl,
+            mediaPreviewUrl = mediaPreviewUrl,
+            reactions = emptyMap(),
+            hasReservationContext = reservationId.isNotBlank()
+        )
+
+        _ownerEntrantMessages.update { list ->
+            if (list.none { it.id == msgId }) list + message else list
+        }
+
+        db.collection("ownerEntrantMessages")
+            .document(msgId)
+            .set(message)
+            .addOnSuccessListener {
+                onResult(Result.success(message))
+            }
+            .addOnFailureListener { error ->
+                Log.e("FirestoreRepo", "Failed to send direct message $msgId", error)
+                _ownerEntrantMessages.update { list -> list.filterNot { it.id == msgId } }
+                onResult(Result.failure(error))
+            }
+    }
+
+    /**
+     * Uploads a local chat image URI to Cloudinary and returns the resulting secure URL.
+     */
+    override fun uploadChatImage(
+        context: Context,
+        imageUri: Uri,
+        onResult: (Result<String>) -> Unit
+    ) {
+        repoScope.launch {
+            val result = CloudinaryUploadClient.uploadImage(context, imageUri)
+            onResult(result)
+        }
+    }
+
+    /**
+     * Atomically toggles an emoji reaction from [userId] on `ownerEntrantMessages/{messageId}`
+     * using a Firestore transaction, removing any emoji key whose user list becomes empty.
+     */
+    override fun toggleMessageReaction(
+        messageId: String,
+        emoji: String,
+        userId: String
+    ) {
+        if (messageId.isBlank() || emoji.isBlank() || userId.isBlank()) return
+
+        _ownerEntrantMessages.update { list ->
+            list.map { msg ->
+                if (msg.id == messageId) {
+                    msg.copy(reactions = toggleReactionMap(msg.reactions, emoji, userId))
+                } else msg
+            }
+        }
+
+        val docRef = db.collection("ownerEntrantMessages").document(messageId)
+        db.runTransaction { transaction ->
+            val snapshot = transaction.get(docRef)
+            if (!snapshot.exists()) return@runTransaction null
+            val rawReactions = (snapshot.get("reactions") as? Map<*, *>)
+                ?.mapNotNull { (key, value) ->
+                    val emojiKey = key as? String ?: return@mapNotNull null
+                    val userList = (value as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                    emojiKey to userList
+                }
+                ?.toMap()
+                ?: emptyMap()
+            val updated = toggleReactionMap(rawReactions, emoji, userId)
+            transaction.update(docRef, "reactions", updated)
+            updated
+        }.addOnFailureListener { error ->
+            Log.e("FirestoreRepo", "Failed to toggle reaction on message $messageId", error)
+        }
+    }
+
+    /**
+     * Marks all unread messages in [conversationId] where `senderId != readerId` as [MessageDeliveryStatus.READ].
+     */
+    override fun markConversationRead(
+        conversationId: String,
+        readerId: String
+    ) {
+        if (conversationId.isBlank() || readerId.isBlank()) return
+
+        val targetIds = _ownerEntrantMessages.value
+            .filter { msg ->
+                msg.id.isNotBlank() &&
+                    msg.effectiveConversationId() == conversationId &&
+                    msg.effectiveSenderId() != readerId &&
+                    msg.status != MessageDeliveryStatus.READ
+            }
+            .map { it.id }
+            .toSet()
+
+        if (targetIds.isEmpty()) return
+
+        _ownerEntrantMessages.update { list ->
+            list.map { msg ->
+                if (msg.id in targetIds) msg.copy(status = MessageDeliveryStatus.READ) else msg
+            }
+        }
+
+        val batch = db.batch()
+        targetIds.forEach { msgId ->
+            batch.update(
+                db.collection("ownerEntrantMessages").document(msgId),
+                "status",
+                MessageDeliveryStatus.READ.name
+            )
+        }
+        batch.commit().addOnFailureListener { error ->
+            Log.e("FirestoreRepo", "Failed to mark conversation $conversationId read", error)
+        }
     }
 
     private val _adminImageRemovalLogs = MutableStateFlow<List<AdminImageRemovalLog>>(emptyList())

@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -150,7 +152,8 @@ fun CampsiteDetailsScreen(
     repository: AppRepository,
     onBack: () -> Unit,
     onSelectLottery: ((String) -> Unit)? = null,
-    onOpenReservations: ((String) -> Unit)? = null
+    onOpenReservations: ((String) -> Unit)? = null,
+    onMessageOwner: ((ownerId: String, entrantId: String, campsiteId: String) -> Unit)? = null
 ) {
     val campsites by repository.campsites.collectAsState()
     val profile by repository.currentProfile.collectAsState()
@@ -642,12 +645,48 @@ fun CampsiteDetailsScreen(
                         modifier = Modifier.padding(SolaceTokens.SpaceXL),
                         verticalArrangement = Arrangement.spacedBy(SolaceTokens.SpaceSM)
                     ) {
-                        Text(
-                            text = "Owner Details",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Neutral900
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Owner Details",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Neutral900
+                            )
+                            if (profile.role == UserRole.ENTRANT) {
+                                OutlinedButton(
+                                    onClick = {
+                                        onMessageOwner?.invoke(
+                                            campsite.ownerId,
+                                            profile.deviceId,
+                                            campsite.id
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(SolaceTokens.RadiusMD),
+                                    border = BorderStroke(1.dp, SolaceRed.copy(alpha = 0.45f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SolaceRed),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .testTag("campsite_details_message_owner_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Chat,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "Message",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
                         val campsiteOwner = profiles.find { it.deviceId == campsite.ownerId }
                         if (campsiteOwner != null) {
                             Text(

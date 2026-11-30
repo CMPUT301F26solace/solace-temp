@@ -33,6 +33,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SupervisorAccount
 import androidx.compose.material.icons.filled.Terrain
@@ -83,16 +83,16 @@ sealed class BottomNavItem(val route: String, val label: String, val icon: Image
     /** Navigation item for the Entrant's Home view. */
     object EntrantHome : BottomNavItem("entrant_home", "Home", Icons.Default.Home)
 
-    /** Navigation item for the Entrant's Search view. */
-    object EntrantSearch : BottomNavItem("entrant_search", "Search", Icons.Default.Search)
-
     /** Navigation item for the Entrant's QR Code Scanner view. */
     object EntrantQrScan : BottomNavItem("entrant_qr_scan", "QR Scan", Icons.Default.QrCodeScanner)
 
     /** Navigation item for the Entrant's Notifications view. */
     object EntrantNotifications : BottomNavItem("entrant_notifications", "Notifications", Icons.Default.Notifications)
 
-    // Campsite Owner Tabs (Campsites, Create +, Lottery, Profile)
+    /** Shared navigation item for the 2-way direct messaging inbox (Owners and Entrants). */
+    object Messages : BottomNavItem("messages_inbox", "Messages", Icons.AutoMirrored.Filled.Chat)
+
+    // Campsite Owner Tabs (Campsites, Create +, Messages, Lottery, Profile)
 
     /** Navigation item for the Owner's Campsites view. */
     object OwnerCampsites : BottomNavItem("owner_campsites", "Campsites", Icons.Default.Terrain)
@@ -133,13 +133,14 @@ fun getBottomNavItemsForRole(role: UserRole, isAdmin: Boolean = false): List<Bot
             UserRole.CAMPSITE_OWNER -> listOf(
                 BottomNavItem.OwnerCampsites,
                 BottomNavItem.OwnerCreate,
+                BottomNavItem.Messages,
                 BottomNavItem.OwnerLottery,
                 BottomNavItem.ProfileTab
             )
             else -> listOf(
                 BottomNavItem.EntrantHome,
-                BottomNavItem.EntrantSearch,
                 BottomNavItem.EntrantQrScan,
+                BottomNavItem.Messages,
                 BottomNavItem.EntrantNotifications,
                 BottomNavItem.ProfileTab
             )
@@ -148,14 +149,15 @@ fun getBottomNavItemsForRole(role: UserRole, isAdmin: Boolean = false): List<Bot
     return when (role) {
         UserRole.ENTRANT -> listOf(
             BottomNavItem.EntrantHome,
-            BottomNavItem.EntrantSearch,
             BottomNavItem.EntrantQrScan,
+            BottomNavItem.Messages,
             BottomNavItem.EntrantNotifications,
             BottomNavItem.ProfileTab
         )
         UserRole.CAMPSITE_OWNER -> listOf(
             BottomNavItem.OwnerCampsites,
             BottomNavItem.OwnerCreate,
+            BottomNavItem.Messages,
             BottomNavItem.OwnerLottery,
             BottomNavItem.ProfileTab
         )
@@ -179,6 +181,7 @@ fun SolaceFloatingBottomBar(
     navItems: List<BottomNavItem>,
     selectedItem: BottomNavItem,
     unseenNotificationCount: Int = 0,
+    unreadMessageCount: Int = 0,
     onSelectItem: (BottomNavItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -317,6 +320,27 @@ fun SolaceFloatingBottomBar(
                                         ) {
                                             Text(
                                                 text = if (unseenNotificationCount > 99) "99+" else unseenNotificationCount.toString()
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = item.label,
+                                        tint = contentTint,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                            item == BottomNavItem.Messages && unreadMessageCount > 0 -> {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(
+                                            containerColor = SolaceRed,
+                                            contentColor = Color.White
+                                        ) {
+                                            Text(
+                                                text = if (unreadMessageCount > 99) "99+" else unreadMessageCount.toString()
                                             )
                                         }
                                     }
