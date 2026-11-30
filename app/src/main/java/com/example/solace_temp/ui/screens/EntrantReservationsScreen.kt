@@ -50,8 +50,10 @@ fun EntrantReservationsScreen(
     onBack: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+
     val profile by repository.currentProfile.collectAsState()
     val reservations by repository.reservations.collectAsState()
+    val campsites by repository.campsites.collectAsState()
     val context = LocalContext.current
 
     // Toggle between Active reservations (default for US 01.06.01) and Cancelled history for CSV downloads
@@ -216,9 +218,12 @@ fun EntrantReservationsScreen(
                 ) {
                     items(displayedReservations, key = { it.id }) { reservation ->
                         ReservationCard(
-                            reservation = if (showPast) reservation.copy(status = ReservationStatus.PAST,
-                                bookedDates = reservation.bookedDates.sorted()) else reservation,
-                            modifier = if (showPast) Modifier.clickable { selectedId = reservation.id } else Modifier,
+                            reservation = if (showPast) reservation.copy(
+                                status = ReservationStatus.PAST,
+                                bookedDates = reservation.bookedDates.sorted()
+                            ) else reservation,
+                            maxOccupancy = campsites.firstOrNull { it.id == reservation.campsiteId }?.maxOccupancy,
+                            modifier = Modifier.clickable { selectedId = reservation.id },
                             onCancelClick = if (!showPast && reservation.isUpcomingAndCancellable()) {
                                 { reservationPendingCancel = reservation }
                             } else null,
@@ -230,28 +235,54 @@ fun EntrantReservationsScreen(
         }
     }
 
-    history.firstOrNull { it.id == selectedId }?.let { stay ->
+
+    displayedReservations.firstOrNull { it.id == selectedId }?.let { stay ->
         val nights = stay.bookedDates.sorted()
-        val checkout = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
-            timeZone = java.util.TimeZone.getTimeZone("UTC")
-        }.format(java.util.Date(requireNotNull(checkoutMillis(stay))))
+        val checkout = checkoutMillis(stay)?.let {
+            java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }.format(java.util.Date(it))
+        } ?: (nights.lastOrNull() ?: "N/A")
+        val campsite = campsites.firstOrNull { it.id == stay.campsiteId }
+        val statusLabel = if (showPast) "Completed" else stay.status.name
+        val dialogTitle = when {
+            showPast -> "Past reservation details"
+            showCancelled -> "Cancelled reservation details"
+            else -> "Reservation details"
+        }
+
         AlertDialog(
             onDismissRequest = { selectedId = null },
-            title = { Text("Past reservation details") },
+            title = { Text(dialogTitle, fontWeight = FontWeight.Bold) },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stay.campsiteName.ifBlank { "Campsite Reservation" })
-                    Text("Check-in: ${nights.first()}\nCheck-out: $checkout")
-                    Text("Booked nights: ${nights.joinToString(", ")}")
-                    Text("Final status: Completed")
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = stay.campsiteName.ifBlank { "Campsite Reservation" },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text("Check-in: ${nights.firstOrNull() ?: "N/A"}\nCheck-out: $checkout")
+                    Text("Booked nights: ${if (nights.isEmpty()) "Not specified" else nights.joinToString(", ")}")
+                    if (campsite != null) {
+                        Text("Guests: Up to ${campsite.maxOccupancy} guests")
+                    }
+                    Text("Status: $statusLabel")
                     Text("Confirmation ID: ${stay.id}")
-                    val price = stay.totalPrice?.let { java.lang.String.format(java.util.Locale.CANADA, "CAD %.2f", it) }
+                    val price = stay.totalPrice?.let {
+                        java.lang.String.format(java.util.Locale.CANADA, "CAD %.2f", it)
+                    }
                     Text("Total price: ${price ?: "Not recorded"}")
                     Text("Rules accepted: ${if (stay.agreedToRules) "Yes" else "No"}")
                 }
             },
-            confirmButton = { TextButton(onClick = { selectedId = null }) { Text("Close") } }
+            confirmButton = {
+                TextButton(onClick = { selectedId = null }) {
+                    Text("Close")
+                }
+            }
         )
     }
 
@@ -402,10 +433,10 @@ fun EntrantReservationsScreen(
         )
     }
 }
-
 @Composable
 private fun ReservationCard(
     reservation: Reservation,
+    maxOccupancy: Int? = null,
     onCancelClick: (() -> Unit)? = null,
     onExportCsvClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -451,6 +482,13 @@ private fun ReservationCard(
                 text = "Dates: $dateRange",
                 style = MaterialTheme.typography.bodyMedium
             )
+            if (maxOccupancy != null && maxOccupancy > 0) {
+                Text(
+                    text = "Guests: Up to $maxOccupancy guests",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Text(
                 text = "Confirmation ID: ${reservation.id}",
                 style = MaterialTheme.typography.labelSmall,
