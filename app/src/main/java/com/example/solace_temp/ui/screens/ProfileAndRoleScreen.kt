@@ -35,6 +35,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +60,8 @@ import com.example.solace_temp.validation.ProfileValidator
 fun ProfileAndRoleScreen(
     repository: AppRepository,
     onNavigateToPolicy: () -> Unit = {},
-    onNavigateToReservations: () -> Unit = {}
+    onNavigateToReservations: () -> Unit = {},
+    onProfileDeleted: () -> Unit = {}
 ) {
     val profile by repository.currentProfile.collectAsState()
     var name by remember(profile.name) { mutableStateOf(profile.name) }
@@ -70,6 +73,8 @@ fun ProfileAndRoleScreen(
     var phoneError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var saveFeedback by remember { mutableStateOf<String?>(null) }
+    var showDeleteConfirmDialog by remember { mutableStateOf(false) }
+    var isDeleting by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -210,6 +215,62 @@ fun ProfileAndRoleScreen(
                         Text("My Reservations")
                     }
                     Spacer(Modifier.height(8.dp))
+
+                    OutlinedButton(
+                        onClick = { showDeleteConfirmDialog = true },
+                        enabled = !isSaving && !isDeleting,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("profile_delete")
+                    ) {
+                        Text(if (isDeleting) "Deleting Profile..." else "Delete Profile")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                if (showDeleteConfirmDialog) {
+                    AlertDialog(
+                        onDismissRequest = { if (!isDeleting) showDeleteConfirmDialog = false },
+                        title = { Text("Delete Profile Permanently?") },
+                        text = {
+                            Text(
+                                "This action is permanent and cannot be undone. Your profile, profile picture, and active waiting list entries will be removed, and you will be signed out."
+                            )
+                        },
+                        confirmButton = {
+                            Button(
+                                enabled = !isDeleting,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error
+                                ),
+                                onClick = {
+                                    isDeleting = true
+                                    saveFeedback = null
+                                    repository.deleteEntrantProfile(profile.deviceId) { result ->
+                                        isDeleting = false
+                                        showDeleteConfirmDialog = false
+                                        result.fold(
+                                            onSuccess = { onProfileDeleted() },
+                                            onFailure = {
+                                                saveFeedback = "Could not delete profile. Please try again."
+                                            }
+                                        )
+                                    }
+                                }
+                            ) {
+                                Text("Delete Permanently")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(
+                                enabled = !isDeleting,
+                                onClick = { showDeleteConfirmDialog = false }
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
                 }
 
                 Spacer(Modifier.height(4.dp))

@@ -123,6 +123,17 @@ interface AppRepository {
     }
 
     /**
+     * Permanently deletes an entrant's profile, cleans up any stored profile image,
+     * removes the entrant from active waiting lists, and clears local session state (US 01.08.01).
+     */
+    fun deleteEntrantProfile(
+        entrantId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        onResult(Result.success(Unit))
+    }
+
+    /**
      * Removes or deactivates a user profile as an administrator, revoking credentials and resolving dependent relationships.
      */
     fun removeProfileAsAdmin(
@@ -1060,6 +1071,33 @@ object MockAppRepository : AppRepository {
         )
         _adminRatingRemovalLogs.update { it + audit }
 
+        onResult(Result.success(Unit))
+    }
+
+    override fun deleteEntrantProfile(
+        entrantId: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        val targetId = entrantId.ifBlank { _currentProfile.value.deviceId }
+        _profiles.update { list -> list.filterNot { it.deviceId == targetId } }
+        _lotteries.update { list ->
+            list.map { lot ->
+                lot.copy(
+                    waitingListEntrantIds = lot.waitingListEntrantIds.filterNot { it == targetId },
+                    waitlistJoinedAtMillis = lot.waitlistJoinedAtMillis - targetId
+                )
+            }
+        }
+        if (_currentProfile.value.deviceId == targetId) {
+            _currentProfile.value = Profile(
+                deviceId = targetId,
+                name = "",
+                email = "",
+                phone = "",
+                role = UserRole.ENTRANT,
+                isAdmin = false
+            )
+        }
         onResult(Result.success(Unit))
     }
 
