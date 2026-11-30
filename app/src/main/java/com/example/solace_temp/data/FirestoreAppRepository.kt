@@ -53,6 +53,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -73,6 +77,7 @@ import kotlin.coroutines.resume
 class FirestoreAppRepository(context: Context) : AppRepository {
 
     /** Instance of Firebase Firestore used for database operations. */
+    private val reviewResolver = context.applicationContext.contentResolver
     private val db = FirebaseFirestore.getInstance()
 
     /** 
@@ -825,6 +830,107 @@ class FirestoreAppRepository(context: Context) : AppRepository {
     private val _adminRatingRemovalLogs = MutableStateFlow<List<AdminRatingRemovalLog>>(emptyList())
     override val adminRatingRemovalLogs: StateFlow<List<AdminRatingRemovalLog>> = _adminRatingRemovalLogs.asStateFlow()
 
+    override fun watchPublishedReviews(
+        campsiteId: String,
+        onResult: (Result<List<CampsiteReview>>) -> Unit
+    ): () -> Unit {
+        val registration = db.collection("campsites").document(campsiteId)
+            .collection("reviews").addSnapshotListener { snapshot, error ->
+                if (error != null) {
+                    onResult(Result.failure(error))
+                } else if (snapshot != null) {
+                    onResult(runCatching {
+                        snapshot.toObjects(CampsiteReview::class.java).sortedByDescending { it.timestampMillis }
+                    })
+                }
+            }
+        return { registration.remove() }
+    }
+
+    override fun postReview(
+        campsiteId: String, stars: Int, text: String, photo: Uri?, onResult: (Result<Unit>) -> Unit
+    ) {
+        val profile = currentProfile.value
+        if (profile.role != UserRole.ENTRANT || profile.deviceId != deviceId || deviceId.isBlank()) {
+            onResult(Result.failure(IllegalStateException("Open your entrant profile to post a review.")))
+            return
+        }
+        if (stars !in 1..5 || text.length > REVIEW_TEXT_LIMIT) {
+            onResult(Result.failure(IllegalArgumentException("Choose 1–5 stars and use at most $REVIEW_TEXT_LIMIT characters.")))
+            return
+        }
+        val site = db.collection("campsites").document(campsiteId)
+        val review = site.collection("reviews").document(deviceId)
+        val rating = site.collection("ratings").document(deviceId)
+        CoroutineScope(Dispatchers.Main).launch {
+            var uploadedPhoto: com.google.firebase.storage.StorageReference? = null
+            val result = runCatching {
+                check(!review.get(com.google.firebase.firestore.Source.SERVER).await().exists()) {
+                    "You already posted a review for this campsite."
+                }
+                val photoUrl = photo?.let { uri ->
+                    val bytes = withContext(Dispatchers.IO) {
+                        require(reviewResolver.getType(uri)?.startsWith("image/") == true) { "Choose an image file." }
+                        val stream = requireNotNull(reviewResolver.openInputStream(uri)) { "Could not open the photo." }
+                        stream.use {
+                            val output = java.io.ByteArrayOutputStream()
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val count = it.read(buffer)
+                                if (count < 0) break
+                                require(output.size() + count <= REVIEW_PHOTO_LIMIT) { "The photo must be 5 MB or smaller." }
+                                output.write(buffer, 0, count)
+                            }
+                            require(output.size() > 0) { "The photo is empty." }
+                            output.toByteArray()
+                        }
+                    }
+                    val ref = FirebaseStorage.getInstance().reference
+                        .child("review-photos/$campsiteId/$deviceId/${UUID.randomUUID()}")
+                    uploadedPhoto = ref
+                    val metadata = com.google.firebase.storage.StorageMetadata.Builder()
+                        .setContentType(reviewResolver.getType(uri)).build()
+                    ref.putBytes(bytes, metadata).await()
+                    ref.downloadUrl.await().toString()
+                }
+                val timestamp = System.currentTimeMillis()
+                db.runTransaction { transaction ->
+                    val profileSnapshot = transaction.get(db.collection("profiles").document(deviceId))
+                    check(profileSnapshot.exists() && profileSnapshot.getString("role") == UserRole.ENTRANT.name) {
+                        "Open your entrant profile to post a review."
+                    }
+                    check(!transaction.get(review).exists()) { "You already posted a review for this campsite." }
+                    val campsite = transaction.get(site)
+                    check(campsite.exists()) { "This campsite is unavailable." }
+                    val count = campsite.getLong("ratingCount") ?: 0L
+                    val average = campsite.getDouble("rating") ?: 0.0
+                    val previous = transaction.get(rating).getLong("score")
+                    check(count >= 0 && (previous == null || count > 0)) { "The campsite rating total is invalid." }
+                    val newCount = if (previous == null) count + 1 else count
+                    val newAverage = (average * count - (previous ?: 0L) + stars) / newCount
+                    transaction.set(review, CampsiteReview(
+                        id = "published-$deviceId",
+                        campsiteId = campsiteId,
+                        campsiteName = campsite.getString("name").orEmpty(),
+                        authorId = deviceId,
+                        authorName = profileSnapshot.getString("name").orEmpty().ifBlank { "Entrant" },
+                        rating = stars.toDouble(),
+                        reviewText = text.trim(),
+                        timestampMillis = timestamp,
+                        photoUrl = photoUrl
+                    ))
+                    transaction.set(rating, mapOf("entrantId" to deviceId, "campsiteId" to campsiteId, "score" to stars),
+                        com.google.firebase.firestore.SetOptions.merge())
+                    transaction.update(site, mapOf("rating" to newAverage, "ratingCount" to newCount))
+                    true
+                }.await()
+                Unit
+            }
+            if (result.isFailure) uploadedPhoto?.delete()
+            onResult(result)
+        }
+    }
+
     override fun removeCampsiteRatingReviewAsAdmin(
         adminId: String,
         adminName: String,
@@ -897,6 +1003,47 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         db.collection("profiles").document(deviceId).set(updated)
     }
 
+    override fun setProfilePhoto(image: Uri?, onResult: (Result<Unit>) -> Unit) {
+        val storage = FirebaseStorage.getInstance()
+        val photoFolder = "profile-images/$deviceId/"
+        val profileRef = db.collection("profiles").document(deviceId)
+        fun saveUrl(url: String?) {
+            db.runTransaction { transaction ->
+                val snapshot = transaction.get(profileRef)
+                check(snapshot.exists()) { "Profile is unavailable." }
+                val previous = snapshot.getString("profileImageUrl")
+                transaction.update(profileRef, "profileImageUrl", url)
+                previous
+            }.addOnSuccessListener { previous ->
+                if (previous != null && previous != url) {
+                    runCatching {
+                        val oldPhoto = storage.getReferenceFromUrl(previous)
+                        if (oldPhoto.path.trimStart('/').startsWith(photoFolder)) {
+                            oldPhoto.delete().addOnFailureListener {
+                                Log.w("FirestoreRepo", "Could not clean up previous profile photo", it)
+                            }
+                        }
+                    }
+                }
+                onResult(Result.success(Unit))
+            }.addOnFailureListener { onResult(Result.failure(it)) }
+        }
+
+        if (image == null) {
+            saveUrl(null)
+            return
+        }
+        val photo = storage.reference.child(photoFolder + UUID.randomUUID().toString())
+        photo.putFile(image).continueWithTask { upload ->
+            if (!upload.isSuccessful) throw (upload.exception ?: IllegalStateException("Photo upload failed."))
+            photo.downloadUrl
+        }.addOnSuccessListener { saveUrl(it.toString()) }
+            .addOnFailureListener {
+                photo.delete()
+                onResult(Result.failure(it))
+            }
+    }
+
     /** Updates the profile information in Firestore. */
     override fun updateProfile(profile: Profile) {
         isProfileDeleted = false
@@ -927,6 +1074,61 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             }
     }
 
+    private fun myRatingRef(campsiteId: String) =
+        db.collection("campsites").document(campsiteId).collection("ratings").document(deviceId)
+
+    override fun readMyRating(campsiteId: String, done: (Result<Int?>) -> Unit) {
+        myRatingRef(campsiteId).get()
+            .addOnSuccessListener { done(Result.success(it.getLong("score")?.toInt())) }
+            .addOnFailureListener { done(Result.failure(it)) }
+    }
+
+    override fun submitMyRating(campsiteId: String, score: Int, done: (Result<Unit>) -> Unit) {
+        val profile = currentProfile.value
+        val visit = ratingVisit(profile, campsiteId, reservations.value)
+        if (profile.deviceId != deviceId || visit == null || score !in 1..5) {
+            done(Result.failure(IllegalArgumentException("A past stay and a score from 1 to 5 are required.")))
+            return
+        }
+        val siteRef = db.collection("campsites").document(campsiteId)
+        val ratingRef = myRatingRef(campsiteId)
+        val visitRef = db.collection("reservations").document(visit.id)
+        db.runTransaction { tx ->
+            val booking = tx.get(visitRef)
+            val status = when (booking.getString("status")?.uppercase()) {
+                "ACTIVE", "CONFIRMED" -> ReservationStatus.ACTIVE
+                "PAST", "COMPLETED" -> ReservationStatus.PAST
+                else -> throw IllegalStateException("A confirmed past stay is required.")
+            }
+            val dates = (booking.get("bookedDates") as? List<*>)?.map { it as? String ?: "" }.orEmpty()
+            val verified = Reservation(
+                entrantId = booking.getString("entrantId").orEmpty(),
+                campsiteId = booking.getString("campsiteId").orEmpty(),
+                bookedDates = dates.ifEmpty { legacyBookingNights(booking.getString("startDate"), booking.getString("endDate")) },
+                status = status
+            )
+            requireNotNull(ratingVisit(profile, campsiteId, listOf(verified))) { "A past stay is required." }
+            val site = tx.get(siteRef)
+            check(site.exists()) { "Campsite no longer exists." }
+            val previous = tx.get(ratingRef).getLong("score")
+            val totals = RatingTotals(site.getDouble("rating") ?: 0.0, site.getLong("ratingCount") ?: 0L, previous, score)
+            tx.set(ratingRef, mapOf("entrantId" to deviceId, "campsiteId" to campsiteId, "score" to score, "reservationId" to visit.id))
+            tx.update(siteRef, mapOf("rating" to totals.average, "ratingCount" to totals.count))
+            true
+        }.addOnSuccessListener { done(Result.success(Unit)) }
+            .addOnFailureListener { done(Result.failure(it)) }
+    }
+
+    private fun saveCampsiteDetails(campsite: Campsite) = db.runTransaction { tx ->
+        val ref = db.collection("campsites").document(campsite.id)
+        val existing = tx.get(ref)
+        tx.set(ref, campsite.copy(
+            rating = existing.getDouble("rating") ?: campsite.rating,
+            ratingCount = existing.getLong("ratingCount")?.toInt() ?: campsite.ratingCount
+        ))
+        true
+    }
+
     /** Creates a new campsite in Firestore. */
     override fun createCampsite(campsite: Campsite): Campsite {
         val newId = if (campsite.id.isBlank()) "camp-${UUID.randomUUID().toString().take(6)}" else campsite.id
@@ -948,7 +1150,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             _campsites.update { list ->
                 list.map { if (it.id == campsite.id) campsite else it }
             }
-            db.collection("campsites").document(campsite.id).set(campsite)
+            saveCampsiteDetails(campsite)
                 .addOnSuccessListener {
                     Log.d("FirestoreRepo", "Campsite updated successfully: ${campsite.id}")
                 }
@@ -974,7 +1176,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
         _campsites.update { list ->
             list.map { if (it.id == campsite.id) campsite else it }
         }
-        db.collection("campsites").document(campsite.id).set(campsite)
+        saveCampsiteDetails(campsite)
             .addOnSuccessListener {
                 onResult(Result.success(Unit))
             }

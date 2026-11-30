@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -487,7 +488,7 @@ fun CampsiteDetailsScreen(
                                 color = Neutral700
                             )
                             TabularText(
-                                text = "Max ${campsite.maxOccupancy} guests · ★ ${campsite.rating}",
+                                text = "Max ${campsite.maxOccupancy} guests · ★ ${"%.1f".format(campsite.rating)}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Neutral600
                             )
@@ -744,7 +745,16 @@ fun CampsiteDetailsScreen(
 
                 // ── 5. RATINGS & REVIEWS CARD ──────────────────────────────────────────
                 val allCampsiteReviews by repository.campsiteReviews.collectAsState(initial = emptyList())
-                val siteReviews = allCampsiteReviews.filter { it.campsiteId == campsite.id && !it.isRemoved }
+                var publishedReviews by remember(repository, campsite.id) { mutableStateOf(emptyList<CampsiteReview>()) }
+                var reviewLoadFailed by remember(repository, campsite.id) { mutableStateOf(false) }
+                androidx.compose.runtime.DisposableEffect(repository, campsite.id) {
+                    val unsubscribe = repository.watchPublishedReviews(campsite.id) { result ->
+                        reviewLoadFailed = result.isFailure
+                        result.onSuccess { publishedReviews = it }
+                    }
+                    onDispose { unsubscribe() }
+                }
+                val siteReviews = (publishedReviews + allCampsiteReviews).filter { it.campsiteId == campsite.id && !it.isRemoved }
                 var reviewToRemove by remember { mutableStateOf<CampsiteReview?>(null) }
                 var reviewRemovalReason by remember { mutableStateOf("") }
                 var reviewRemovalError by remember { mutableStateOf<String?>(null) }
@@ -779,12 +789,14 @@ fun CampsiteDetailsScreen(
                                 color = Neutral900
                             )
                             Text(
-                                text = "★ ${campsite.rating}",
+                                text = "★ ${"%.1f".format(campsite.rating)}",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = SolaceRed
                             )
                         }
+
+                        CampsiteRatingForm(repository, campsite.id)
 
                         reviewRemovalFeedback?.let { feedback ->
                             Surface(
@@ -801,6 +813,13 @@ fun CampsiteDetailsScreen(
                                 )
                             }
                         }
+
+                        if (profile.role == UserRole.ENTRANT && profile.deviceId.isNotBlank()) {
+                            androidx.compose.runtime.key(campsite.id, profile.deviceId) {
+                                CampsiteReviewForm(repository, campsite.id, publishedReviews.any { it.authorId == profile.deviceId })
+                            }
+                        }
+                        if (reviewLoadFailed) Text("Could not load published reviews.")
 
                         if (siteReviews.isEmpty()) {
                             Text(
@@ -828,7 +847,7 @@ fun CampsiteDetailsScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 style = MaterialTheme.typography.bodySmall
                                             )
-                                            if (profile.isAdmin || profile.role == UserRole.ADMIN) {
+                                            if (review in allCampsiteReviews && (profile.isAdmin || profile.role == UserRole.ADMIN)) {
                                                 TextButton(
                                                     onClick = {
                                                         reviewRemovalReason = ""
@@ -840,6 +859,17 @@ fun CampsiteDetailsScreen(
                                                     Text("Remove Rating/Review", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                                                 }
                                             }
+                                        }
+                                        Text(
+                                            java.text.DateFormat.getDateInstance().format(java.util.Date(review.timestampMillis)),
+                                            style = MaterialTheme.typography.bodySmall
+                                        )
+                                        review.photoUrl?.let { url ->
+                                            AsyncImage(
+                                                model = url,
+                                                contentDescription = "Review photo",
+                                                modifier = Modifier.fillMaxWidth().heightIn(max = 200.dp)
+                                            )
                                         }
                                         if (review.reviewText.isNotBlank()) {
                                             Text(

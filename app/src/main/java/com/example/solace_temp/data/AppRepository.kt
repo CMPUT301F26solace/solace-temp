@@ -63,8 +63,21 @@ internal fun toggleReactionMap(
 }
 
 interface AppRepository {
+    fun readMyRating(campsiteId: String, done: (Result<Int?>) -> Unit) = done(Result.success(null))
+    fun submitMyRating(campsiteId: String, score: Int, done: (Result<Unit>) -> Unit) =
+        done(Result.failure(UnsupportedOperationException("Ratings are unavailable.")))
+
     /** The currently active user's profile. */
     val currentProfile: StateFlow<Profile>
+
+    fun watchPublishedReviews(campsiteId: String, onResult: (Result<List<CampsiteReview>>) -> Unit): () -> Unit {
+        onResult(Result.success(emptyList()))
+        return {}
+    }
+
+    fun postReview(campsiteId: String, stars: Int, text: String, photo: Uri?, onResult: (Result<Unit>) -> Unit) {
+        onResult(Result.failure(UnsupportedOperationException("Review posting is unavailable.")))
+    }
 
     /** List of all registered profiles in the system. */
     val profiles: StateFlow<List<Profile>>
@@ -273,6 +286,10 @@ interface AppRepository {
      * Updates the current user's profile information.
      * @param profile The updated [Profile] data.
      */
+    fun setProfilePhoto(image: Uri?, onResult: (Result<Unit>) -> Unit) {
+        onResult(Result.failure(UnsupportedOperationException("Profile photos are unavailable.")))
+    }
+
     fun updateProfile(profile: Profile)
 
     /**
@@ -768,6 +785,26 @@ interface AppRepository {
  * Holds in-memory state and dummy data.
  */
 object MockAppRepository : AppRepository {
+    private val entrantScores = mutableMapOf<Pair<String, String>, Int>()
+
+    override fun readMyRating(campsiteId: String, done: (Result<Int?>) -> Unit) {
+        done(Result.success(entrantScores[campsiteId to currentProfile.value.deviceId]))
+    }
+
+    override fun submitMyRating(campsiteId: String, score: Int, done: (Result<Unit>) -> Unit) {
+        done(runCatching {
+            val profile = currentProfile.value
+            requireNotNull(ratingVisit(profile, campsiteId, reservations.value)) { "A past stay is required." }
+            val site = campsites.value.first { it.id == campsiteId }
+            val key = campsiteId to profile.deviceId
+            val totals = RatingTotals(site.rating, site.ratingCount.toLong(), entrantScores[key]?.toLong(), score)
+            entrantScores[key] = score
+            _campsites.update { sites ->
+                sites.map { if (it.id == campsiteId) it.copy(rating = totals.average, ratingCount = totals.count.toInt()) else it }
+            }
+        })
+    }
+
     
     /** Internal state flow holding the mock profile. */
     private val _currentProfile = MutableStateFlow(
@@ -1378,6 +1415,12 @@ object MockAppRepository : AppRepository {
             return
         }
         _currentProfile.update { it.copy(role = newRole) }
+    }
+
+    /** Updates the mock user profile. */
+    override fun setProfilePhoto(image: Uri?, onResult: (Result<Unit>) -> Unit) {
+        _currentProfile.update { it.copy(profileImageUrl = image?.toString()) }
+        onResult(Result.success(Unit))
     }
 
     /** Updates the mock user profile and keeps the mock profile directory synchronized. */

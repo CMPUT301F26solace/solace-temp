@@ -104,8 +104,8 @@ data class Campsite(
     val location: Geolocation = Geolocation(),
     val maxOccupancy: Int = 4,
     val pricePerNight: Double = 45.0,
-    val rating: Double = 4.8,
-    val ratingCount: Int = 1,
+    val rating: Double = 0.0,
+    val ratingCount: Int = 0,
     val imageUrl: String? = null,
     val amenities: List<String> = emptyList(),
     val status: CampsiteStatus = CampsiteStatus.ACTIVE,
@@ -458,7 +458,8 @@ data class CampsiteReview(
     val reviewText: String = "",
     val timestampMillis: Long = System.currentTimeMillis(),
     val isRemoved: Boolean = false, // Soft-delete / archived for audit tracking
-    val removalReason: String? = null
+    val removalReason: String? = null,
+    val photoUrl: String? = null
 )
 
 /**
