@@ -127,7 +127,13 @@ fun SolaceCampsiteApp() {
             postedSystemNotificationIds
         )
         newlyArrivedWins.forEach { notif ->
-            SystemNotificationHelper.postLotteryWinNotification(context, notif)
+            val delivered = SystemNotificationHelper.postNotification(context, notif)
+            if (!delivered && notif.reservationConfirmationId.isNotBlank()) {
+                android.widget.Toast.makeText(
+                    context, "Phone alert unavailable. Your receipt is saved in Notifications.",
+                    android.widget.Toast.LENGTH_LONG
+                ).show()
+            }
         }
         // Skipped notifications are also marked handled so opting back in doesn't post old alerts
         postedSystemNotificationIds = postedSystemNotificationIds + entrantNotifications.map { it.id }
@@ -289,7 +295,7 @@ fun SolaceCampsiteApp() {
                                 if (success) {
                                     navController.popBackStack()
                                 } else {
-                                    onError("Could not confirm booking. One or more selected dates may already be booked.")
+                                    onError("Could not save the booking and confirmation. Check your connection and selected dates, then retry.")
                                 }
                             }
                         },

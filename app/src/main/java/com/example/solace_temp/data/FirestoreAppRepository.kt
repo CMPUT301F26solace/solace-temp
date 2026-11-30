@@ -924,10 +924,13 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                 entrantId = deviceId,
                 ownerId = site.ownerId,
                 bookedDates = nights,
+                totalPrice = site.pricePerNight * nights.size,
                 status = ReservationStatus.ACTIVE,
                 agreedToRules = agreedToRules
             )
+            val receipt = reservation.confirmationNotification()
             tx.set(reservationRef, reservation)
+            tx.set(db.collection("notifications").document(receipt.id), receipt)
             slotRefs.forEachIndexed { index, slotRef ->
                 tx.set(slotRef, mapOf(
                     "reservationId" to reservationId,
@@ -1622,6 +1625,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             .filter { notif ->
                 notif.id.isNotBlank() &&
                         !notif.isLotteryWin &&
+                        notif.reservationConfirmationId.isBlank() &&
                         notif.isSeen &&
                         (notif.recipientId.isBlank() || notif.recipientId == entrantId)
             }

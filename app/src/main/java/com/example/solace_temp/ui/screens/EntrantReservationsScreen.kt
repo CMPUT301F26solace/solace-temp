@@ -55,7 +55,7 @@ fun EntrantReservationsScreen(
     var completedCancellation by remember { mutableStateOf<CancellationOutcome?>(null) }
 
     // Holds the reservation whose CSV is currently being saved via the Android file picker
-    var reservationPendingCsvExport by remember { mutableStateOf<Reservation?>(null) }
+    var pendingCsv by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -64,18 +64,20 @@ fun EntrantReservationsScreen(
     val csvCreateLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
     ) { destinationUri: Uri? ->
-        val target = reservationPendingCsvExport
-        reservationPendingCsvExport = null
-
-        // User dismissed the system file picker without choosing a location
-        if (destinationUri == null || target == null) return@rememberLauncherForActivityResult
-
-        val writeResult = CancellationCsvExporter.writeToUri(context, destinationUri, target)
+        val content = pendingCsv
+        pendingCsv = null
         coroutineScope.launch {
-            writeResult.onSuccess {
+            if (destinationUri == null || content == null) {
                 snackbarHostState.showSnackbar(
-                    message = "Cancellation record exported as CSV."
+                    if (destinationUri == null) "CSV export cancelled." else "Receipt unavailable. Tap Download CSV again."
                 )
+                return@launch
+            }
+            val writeResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                CancellationCsvExporter.writeContent(context, destinationUri, content)
+            }
+            writeResult.onSuccess {
+                snackbarHostState.showSnackbar("CSV saved.")
             }.onFailure { error ->
                 snackbarHostState.showSnackbar(
                     message = "Failed to export CSV file: ${error.localizedMessage ?: "Storage write error."}"
@@ -86,12 +88,15 @@ fun EntrantReservationsScreen(
 
     /** Launches the Android file intent safely and reports an error if no file handler is available. */
     fun triggerCsvExport(reservation: Reservation) {
-        reservationPendingCsvExport = reservation
-        val fileName = CancellationCsvExporter.suggestedFileName(reservation)
+        val cancelled = reservation.status == ReservationStatus.CANCELLED
+        pendingCsv = if (cancelled) CancellationCsvExporter.buildCsvContent(reservation)
+            else CancellationCsvExporter.reservationCsv(reservation)
+        val fileName = if (cancelled) CancellationCsvExporter.suggestedFileName(reservation)
+            else "reservation_${reservation.id.replace(Regex("[^A-Za-z0-9_-]"), "_")}.csv"
         runCatching {
             csvCreateLauncher.launch(fileName)
         }.onFailure { error ->
-            reservationPendingCsvExport = null
+            pendingCsv = null
             coroutineScope.launch {
                 snackbarHostState.showSnackbar(
                     message = "Unable to open device storage for CSV export: ${error.localizedMessage ?: "No file picker available."}"
@@ -184,9 +189,7 @@ fun EntrantReservationsScreen(
                             onCancelClick = if (reservation.isUpcomingAndCancellable()) {
                                 { reservationPendingCancel = reservation }
                             } else null,
-                            onExportCsvClick = if (reservation.status == ReservationStatus.CANCELLED) {
-                                { triggerCsvExport(reservation) }
-                            } else null
+                            onExportCsvClick = { triggerCsvExport(reservation) }
                         )
                     }
                 }
@@ -418,7 +421,8 @@ private fun ReservationCard(
                         Text("Cancel Reservation")
                     }
                 }
-            } else if (onExportCsvClick != null) {
+            }
+            if (onExportCsvClick != null) {
                 Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),

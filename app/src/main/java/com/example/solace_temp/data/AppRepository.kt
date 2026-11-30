@@ -1474,10 +1474,12 @@ object MockAppRepository : AppRepository {
             entrantId = entrantId,
             ownerId = site.ownerId,
             bookedDates = dates,
+            totalPrice = site.pricePerNight * dates.size,
             status = ReservationStatus.ACTIVE,
             agreedToRules = agreedToRules
         )
         _reservations.update { it + booking }
+        _notifications.update { list -> list + booking.confirmationNotification() }
         onResult(null)
     }
 

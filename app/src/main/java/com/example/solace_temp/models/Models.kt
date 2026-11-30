@@ -199,7 +199,8 @@ data class Reservation(
     val bookedDates: List<String> = emptyList(),
     val status: ReservationStatus = ReservationStatus.ACTIVE,
     val agreedToRules: Boolean = true,
-    val cancelledAtMillis: Long? = null
+    val cancelledAtMillis: Long? = null,
+    val totalPrice: Double? = null
 )
 
 /**
@@ -228,7 +229,8 @@ data class AppNotification(
     val isLotteryWin: Boolean = false,
     @get:PropertyName("isSeen")
     val isSeen: Boolean = false,
-    val broadcastId: String = ""
+    val broadcastId: String = "",
+    val reservationConfirmationId: String = ""
 )
 
 /**

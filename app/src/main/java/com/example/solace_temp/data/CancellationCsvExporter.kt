@@ -76,8 +76,11 @@ object CancellationCsvExporter {
         destinationUri: Uri,
         reservation: Reservation
     ): Result<Unit> {
+        return writeContent(context, destinationUri, buildCsvContent(reservation))
+    }
+
+    internal fun writeContent(context: Context, destinationUri: Uri, csvContent: String): Result<Unit> {
         return runCatching {
-            val csvContent = buildCsvContent(reservation)
             val outputStream = context.contentResolver.openOutputStream(destinationUri)
                 ?: throw IOException("Unable to open destination file for writing.")
 
@@ -86,6 +89,20 @@ object CancellationCsvExporter {
                 stream.flush()
             }
         }
+    }
+
+    /** A booking receipt uses the recorded total and the exact booked nights. */
+    fun reservationCsv(reservation: Reservation): String {
+        val values = listOf(
+            reservation.campsiteName.ifBlank { "Campsite Reservation" },
+            reservation.bookedDates.joinToString("; ").ifBlank { "Not recorded" },
+            reservation.totalPrice?.let { String.format(Locale.US, "%.2f", it) } ?: "Not recorded",
+            "Not recorded", // The booking form does not collect the party size.
+            reservation.status.name,
+            reservation.id
+        )
+        return "Campsite Name,Dates,Price (CAD),Guests,Status,Confirmation Code\r\n" +
+            values.joinToString(",") { escapeCsvField(it) } + "\r\n"
     }
 
     /** Formats booked night strings into a readable range for the CSV Dates column. */

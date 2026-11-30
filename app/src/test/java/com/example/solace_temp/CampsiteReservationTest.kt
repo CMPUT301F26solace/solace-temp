@@ -92,6 +92,11 @@ class CampsiteReservationTest {
         val saved = MockAppRepository.reservations.value.single {
             it.campsiteId == campsite.id && it.entrantId == entrantId
         }
+        val receipt = MockAppRepository.notifications.value.single { it.reservationConfirmationId == saved.id }
+        assertEquals(entrantId, receipt.recipientId)
+        assertTrue(receipt.message.contains(saved.campsiteName))
+        assertTrue(saved.bookedDates.all { receipt.message.contains(it) })
+        assertEquals(campsite.pricePerNight * 6, saved.totalPrice!!, 0.001)
         assertEquals(6, saved.bookedDates.size)
         assertEquals("2027-07-01", saved.bookedDates.first())
         assertEquals("2027-07-06", saved.bookedDates.last())

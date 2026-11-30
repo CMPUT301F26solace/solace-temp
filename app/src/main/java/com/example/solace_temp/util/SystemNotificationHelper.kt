@@ -53,8 +53,15 @@ object SystemNotificationHelper {
      * @param context Application context to trigger system notification.
      * @param notification The lottery notification payload.
      */
-    fun postLotteryWinNotification(context: Context, notification: AppNotification) {
+    fun postNotification(context: Context, notification: AppNotification): Boolean {
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return false
         createNotificationChannel(context)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            context.getSystemService(NotificationManager::class.java)
+                ?.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE
+        ) return false
 
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -75,10 +82,11 @@ object SystemNotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        try {
-            NotificationManagerCompat.from(context).notify(notification.id.hashCode(), builder.build())
+        return try {
+            manager.notify(notification.id.hashCode(), builder.build())
+            true
         } catch (_: SecurityException) {
-            // Handled when notification permission is denied on Android 13+
+            false
         }
     }
 }
