@@ -744,6 +744,38 @@ fun EntrantLotteryPlaceholderScreen(
                         }
                     )
                 }
+
+                // Leave Confirmation Dialog
+                if (showLeaveDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showLeaveDialog = false },
+                        title = { Text("Leave waiting list?") },
+                        text = {
+                            Text("You will no longer be waiting for a place in this lottery draw.")
+                        },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    showLeaveDialog = false
+                                    if (!isSavingWaitlist) {
+                                        isSavingWaitlist = true
+                                        waitlistFeedback = null
+                                        repository.leaveWaitingList(lottery.id, entrantId) {
+                                            finishWaitlistAction(it, joined = false)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("Leave")
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showLeaveDialog = false }) {
+                                Text("Cancel")
+                            }
+                        }
+                    )
+                }
             }
         }
     }
