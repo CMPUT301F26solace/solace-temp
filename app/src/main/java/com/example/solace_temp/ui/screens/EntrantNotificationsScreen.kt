@@ -18,6 +18,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.solace_temp.data.AppRepository
 import com.example.solace_temp.models.AppNotification
+import kotlinx.coroutines.launch
 
 /**
  * Screen displaying lottery win and loss notifications for the entrant.
@@ -32,6 +33,9 @@ fun EntrantNotificationsScreen(
 ) {
     val profile by repository.currentProfile.collectAsState()
     val notifications by repository.notifications.collectAsState()
+    var pendingDecline by remember { mutableStateOf<AppNotification?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     // Filter notifications directed to the logged-in user
     val userNotifications = notifications.filter {
@@ -56,7 +60,9 @@ fun EntrantNotificationsScreen(
     }
 
     Scaffold(
-        topBar = { TopAppBar(title = { Text("Notifications", fontWeight = FontWeight.Bold) }) }
+        topBar = { TopAppBar(title = { Text("Notifications", fontWeight = FontWeight.Bold) }) },
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        modifier = modifier
     ) { innerPadding ->
         if (userNotifications.isEmpty()) {
             Box(
@@ -80,15 +86,51 @@ fun EntrantNotificationsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(vertical = 12.dp)
             ) {
-                items(userNotifications) { item ->
+                items(userNotifications, key = { it.id }) { item ->
                     NotificationCard(
                         notification = item,
                         onAccept = { onAcceptReservation(item.campsiteId, item.id) },
-                        onDecline = { onDeclineReservation(item.id, item.campsiteId) }
+                        onDecline = { pendingDecline = item }
                     )
                 }
             }
         }
+    }
+
+    // Confirmation prompt before finalizing lottery win decline (US 01.04.03)
+    val targetDecline = pendingDecline
+    if (targetDecline != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDecline = null },
+            title = { Text("Decline Reservation Offer?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Are you sure you want to decline this winning offer? Your spot will be released for a redraw and you will no longer be able to book from this invitation."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val declined = targetDecline
+                        pendingDecline = null
+                        onDeclineReservation(declined.id, declined.campsiteId)
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Reservation offer declined. Slot released for redraw.")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Confirm Decline")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDecline = null }) {
+                    Text("Keep Offer")
+                }
+            }
+        )
     }
 }
 
