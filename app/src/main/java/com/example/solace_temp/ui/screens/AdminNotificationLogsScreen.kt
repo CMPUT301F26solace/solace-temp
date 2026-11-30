@@ -376,6 +376,7 @@ fun AdminNotificationLogsScreen(
     // Full Content & Recipient Breakdown Dialog
     selectedLogDetail?.let { log ->
         AlertDialog(
+            modifier = Modifier.testTag("notif_log_detail_dialog"),
             onDismissRequest = { selectedLogDetail = null },
             title = {
                 Column {

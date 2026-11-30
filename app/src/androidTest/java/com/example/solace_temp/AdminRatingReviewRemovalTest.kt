@@ -180,8 +180,14 @@ class AdminRatingReviewRemovalTest {
         composeTestRule.onNodeWithText("Rating & Review Moderation").assertIsDisplayed()
 
         // Acceptance Criteria: Reviews and ratings should be grouped together so removing one should remove the other
-        composeTestRule.onNodeWithText("📍 Tunnel Mountain Sanctuary").assertIsDisplayed()
-        composeTestRule.onNodeWithText("★ 1.0").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("📍 Tunnel Mountain Sanctuary") and
+                hasAnyAncestor(hasTestTag("review_card_review-2"))
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("1.0") and
+                hasAnyAncestor(hasTestTag("review_card_review-2"))
+        ).assertIsDisplayed()
         composeTestRule.onNodeWithText("\"Fake spam review and policy violation content!\"").assertIsDisplayed()
     }
 

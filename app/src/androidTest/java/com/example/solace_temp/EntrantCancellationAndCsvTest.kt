@@ -11,6 +11,7 @@ import com.example.solace_temp.models.Reservation
 import com.example.solace_temp.models.ReservationStatus
 import com.example.solace_temp.models.UserRole
 import com.example.solace_temp.models.isUpcomingAndCancellable
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,6 +27,7 @@ class EntrantCancellationAndCsvTest {
     private val entrantId = "8F92-A104"
     private val campsiteId = "camp-cancel-test"
     private val lotteryId = "lot-cancel-test"
+    private lateinit var originalProfile: Profile
 
     private fun utcMillis(isoDate: String): Long {
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
@@ -36,6 +38,7 @@ class EntrantCancellationAndCsvTest {
 
     @Before
     fun setUp() {
+        originalProfile = MockAppRepository.currentProfile.value
         MockAppRepository.updateProfile(
             Profile(
                 deviceId = entrantId,
@@ -69,6 +72,11 @@ class EntrantCancellationAndCsvTest {
             )
         )
         MockAppRepository.drawLotteryWinners(lotteryId)
+    }
+
+    @After
+    fun tearDown() {
+        MockAppRepository.updateProfile(originalProfile)
     }
 
     private fun createActiveUpcomingReservation(): Reservation {

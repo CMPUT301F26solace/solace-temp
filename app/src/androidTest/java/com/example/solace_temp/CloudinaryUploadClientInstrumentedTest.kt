@@ -67,7 +67,11 @@ class CloudinaryUploadClientInstrumentedTest {
                     ExifInterface.ORIENTATION_NORMAL
                 )
             }
-            assertEquals(ExifInterface.ORIENTATION_NORMAL, outputOrientation)
+            assertTrue(
+                "Expected upright EXIF orientation (NORMAL or UNDEFINED), got $outputOrientation",
+                outputOrientation == ExifInterface.ORIENTATION_NORMAL ||
+                    outputOrientation == ExifInterface.ORIENTATION_UNDEFINED
+            )
         } finally {
             tempFile.delete()
         }

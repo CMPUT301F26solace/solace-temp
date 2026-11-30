@@ -191,7 +191,10 @@ class AdminNotificationLogsTest {
         composeTestRule.onNodeWithTag("notif_log_item_notif-log-1").performClick()
 
         // Verify dialog displays full details and recipient list
-        composeTestRule.onNodeWithText("Draw results released for Banff Alpine Sanctuary! Accept within 48 hours.").assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("Draw results released for Banff Alpine Sanctuary! Accept within 48 hours.") and
+                hasAnyAncestor(hasTestTag("notif_log_detail_dialog"))
+        ).assertIsDisplayed()
         composeTestRule.onNodeWithText("Target Group: Waitlist Entrants").assertIsDisplayed()
         composeTestRule.onNodeWithText("Recipient Identifiers (2):").assertIsDisplayed()
         composeTestRule.onNodeWithText("user-101, user-102").assertIsDisplayed()

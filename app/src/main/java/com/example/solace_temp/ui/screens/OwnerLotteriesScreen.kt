@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -213,7 +214,9 @@ fun OwnerLotteriesScreen(
     ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("owner_lotteries_list"),
             contentPadding = PaddingValues(
                 horizontal = SolaceTokens.SpaceLG,
                 vertical = SolaceTokens.SpaceLG
@@ -759,6 +762,7 @@ private fun OwnerLotteryFeedCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable { onSelectLottery(lottery.id) }
+            .testTag("owner_lottery_card_${lottery.id}")
     ) {
         Column(
             modifier = Modifier
@@ -795,7 +799,9 @@ private fun OwnerLotteryFeedCard(
                         Surface(
                             shape = RoundedCornerShape(SolaceTokens.RadiusPill),
                             color = StatusActiveBg,
-                            modifier = Modifier.testTag("joint_lottery_badge_${lottery.id}")
+                            modifier = Modifier
+                                .semantics(mergeDescendants = true) {}
+                                .testTag("joint_lottery_badge_${lottery.id}")
                         ) {
                             Text(
                                 text = "Joint Lottery · $ownerCount Owners",

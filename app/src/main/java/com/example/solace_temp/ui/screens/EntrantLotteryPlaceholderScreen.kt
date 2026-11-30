@@ -602,7 +602,8 @@ fun EntrantLotteryPlaceholderScreen(
                                     joinError ?: "Accepting entries"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("waitlist_status_${lottery.id}")
                             )
 
                             if (isMember) {
@@ -625,7 +626,9 @@ fun EntrantLotteryPlaceholderScreen(
                                         }
                                     },
                                     enabled = !isSavingWaitlist && joinError == null,
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("waitlist_join_${lottery.id}")
                                 ) {
                                     Text(if (isSavingWaitlist) "Updating..." else "Join Waiting List")
                                 }

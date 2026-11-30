@@ -12,9 +12,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.example.solace_temp.data.AppRepository
 import com.example.solace_temp.data.WaitingListErrorCallback
 import com.example.solace_temp.models.*
-import com.example.solace_temp.ui.screens.CampsiteListScreen
 import com.example.solace_temp.ui.screens.CreateLotteryDialog
 import com.example.solace_temp.ui.screens.LotteryDetailsScreen
+import com.example.solace_temp.ui.screens.OwnerCampsitesScreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
@@ -284,15 +284,19 @@ class CampsiteLotteryCreationTest {
         fakeRepo._lotteries.value = listOf(multiLottery)
 
         composeTestRule.setContent {
-            CampsiteListScreen(
-                title = "Explore Campsites",
+            OwnerCampsitesScreen(
                 repository = fakeRepo,
-                onSelectCampsite = {}
+                onSelectCampsite = {},
+                onCreateNew = {}
             )
         }
 
         // Verify that the campsite card displays "Multi Lottery: Grand Joint Lottery"
-        composeTestRule.onNodeWithText("Multi Lottery: Grand Joint Lottery").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("owner_campsites_list")
+            .performScrollToNode(hasText("Multi Lottery: Grand Joint Lottery"))
+        composeTestRule.onAllNodesWithText("Multi Lottery: Grand Joint Lottery")
+            .onFirst()
+            .assertIsDisplayed()
     }
 
     @Test

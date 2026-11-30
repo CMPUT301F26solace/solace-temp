@@ -4,6 +4,7 @@ import com.example.solace_temp.data.MockAppRepository
 import com.example.solace_temp.models.Lottery
 import com.example.solace_temp.models.Profile
 import com.example.solace_temp.models.UserRole
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -12,8 +13,13 @@ import org.junit.Test
 
 class EntrantProfileDeletionTest {
 
+    private lateinit var originalProfile: Profile
+    private var originalLot01: Lottery? = null
+
     @Before
     fun resetMockState() {
+        originalProfile = MockAppRepository.currentProfile.value
+        originalLot01 = MockAppRepository.lotteries.value.firstOrNull { it.id == "lot-01" }
         MockAppRepository.updateProfile(
             Profile(
                 deviceId = "8F92-A104",
@@ -39,6 +45,12 @@ class EntrantProfileDeletionTest {
                 )
             )
         )
+    }
+
+    @After
+    fun restoreMockState() {
+        MockAppRepository.updateProfile(originalProfile)
+        originalLot01?.let { MockAppRepository.updateLottery(it) }
     }
 
     @Test
