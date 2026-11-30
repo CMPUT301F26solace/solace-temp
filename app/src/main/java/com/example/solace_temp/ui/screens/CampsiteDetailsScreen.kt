@@ -847,7 +847,7 @@ fun CampsiteDetailsScreen(
                                                 fontWeight = FontWeight.Bold,
                                                 style = MaterialTheme.typography.bodySmall
                                             )
-                                            if (review in allCampsiteReviews && (profile.isAdmin || profile.role == UserRole.ADMIN)) {
+                                            if (review in allCampsiteReviews && (profile.isAdmin && profile.role == UserRole.ADMIN)) {
                                                 TextButton(
                                                     onClick = {
                                                         reviewRemovalReason = ""

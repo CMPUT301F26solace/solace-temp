@@ -50,7 +50,7 @@ fun AdminProfileDetailsScreen(
     var removalFeedback by remember { mutableStateOf<String?>(null) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
-    val isAuthorizedAdmin = currentProfile.isAdmin || currentProfile.role == UserRole.ADMIN
+    val isAuthorizedAdmin = currentProfile.isAdmin && currentProfile.role == UserRole.ADMIN
 
     Scaffold(
         topBar = {

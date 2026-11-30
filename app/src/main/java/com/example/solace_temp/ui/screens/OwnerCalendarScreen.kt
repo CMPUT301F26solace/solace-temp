@@ -58,7 +58,7 @@ fun OwnerCalendarScreen(repository: AppRepository, onBack: () -> Unit) {
         set(Calendar.DAY_OF_MONTH, 1)
         add(Calendar.MONTH, monthOffset)
     }
-    val monthTitle = SimpleDateFormat("MMMM yyyy", Locale.getDefault()).format(month.time)
+    val monthTitle = SimpleDateFormat("MMMM yyyy", androidx.compose.ui.platform.LocalConfiguration.current.locales[0]).format(month.time)
     val startOffset = month.get(Calendar.DAY_OF_WEEK) - 1
     val daysInMonth = month.getActualMaximum(Calendar.DAY_OF_MONTH)
     val booked = campsite?.let { campsiteBookingsByDay(it.id, reservations) }.orEmpty()

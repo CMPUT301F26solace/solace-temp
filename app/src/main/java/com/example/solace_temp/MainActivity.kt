@@ -153,13 +153,18 @@ fun SolaceCampsiteApp() {
     }
 
     // Automatically jump to the first tab of the new role when switching roles, and guard against unauthorized Admin role when !isAdmin
+    var previousRoleState by remember { mutableStateOf<Pair<UserRole, Boolean>?>(null) }
     LaunchedEffect(profile.role, profile.isAdmin) {
         if (!profile.isAdmin && profile.role == UserRole.ADMIN) {
             repository.switchRole(UserRole.ENTRANT)
         } else {
-            navController.navigate(navItems.first().route) {
-                popUpTo(0)
+            val currentRoleState = profile.role to profile.isAdmin
+            if (previousRoleState != null && previousRoleState != currentRoleState) {
+                navController.navigate(navItems.first().route) {
+                    popUpTo(0)
+                }
             }
+            previousRoleState = currentRoleState
         }
     }
 
@@ -472,13 +477,6 @@ fun SolaceCampsiteApp() {
                 }
 
                 // SHARED PROFILE & CAMPSITE DETAILS ROUTES
-                composable(BottomNavItem.ProfileTab.route) {
-                    ProfileAndRoleScreen(
-                        repository = repository,
-                        onNavigateToPolicy = { navController.navigate("policy_and_guidelines") },
-                        onNavigateToReservations = { navController.navigate(AppScreen.EntrantReservations.route) }
-                    )
-                }
                 composable("policy_and_guidelines") {
                     PolicyAndGuidelinesScreen(
                         onBack = { navController.popBackStack() }
