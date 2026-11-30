@@ -212,12 +212,28 @@ fun SolaceCampsiteApp() {
                         unseenNotificationCount = unseenCount,
                         unreadMessageCount = unreadMessageCount,
                         onSelectItem = { item ->
+                            if (currentRoute == item.route) return@SolaceFloatingBottomBar
+
+                            val firstRoute = navItems.first().route
+                            val shouldPopToRoot = item == selectedNavItem || item == navItems.first()
+                            if (shouldPopToRoot && navController.popBackStack(item.route, inclusive = false)) {
+                                return@SolaceFloatingBottomBar
+                            }
+
+                            val hasFirstInBackStack =
+                                runCatching { navController.getBackStackEntry(firstRoute) }.isSuccess
                             navController.navigate(item.route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = true
+                                if (hasFirstInBackStack) {
+                                    popUpTo(firstRoute) {
+                                        saveState = true
+                                    }
+                                } else {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
                                 }
                                 launchSingleTop = true
-                                restoreState = true
+                                restoreState = (item != navItems.first() && item != selectedNavItem)
                             }
                         }
                     )
