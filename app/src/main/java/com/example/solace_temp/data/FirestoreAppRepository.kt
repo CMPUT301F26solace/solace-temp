@@ -285,7 +285,12 @@ class FirestoreAppRepository(context: Context) : AppRepository {
             _reservations.value = snapshot.documents.mapNotNull { doc ->
                 try {
                     doc.toObject(Reservation::class.java)?.let { res ->
-                        if (res.id.isBlank()) res.copy(id = doc.id) else res
+                        res.copy(
+                            id = res.id.ifBlank { doc.id },
+                            bookedDates = res.bookedDates.ifEmpty {
+                                legacyBookingNights(doc.getString("startDate"), doc.getString("endDate"))
+                            }
+                        )
                     }
                 } catch (e: Exception) {
                     Log.w("FirestoreRepo", "Fallback parsing reservation ${doc.id}", e)
@@ -294,7 +299,7 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                         "CONFIRMED", "ACTIVE" -> ReservationStatus.ACTIVE
                         "CANCELLED" -> ReservationStatus.CANCELLED
                         "INVITED" -> ReservationStatus.INVITED
-                        "PAST" -> ReservationStatus.PAST
+                        "PAST", "COMPLETED" -> ReservationStatus.PAST
                         "REJECTED" -> ReservationStatus.REJECTED
                         else -> ReservationStatus.ACTIVE
                     }
@@ -303,10 +308,9 @@ class FirestoreAppRepository(context: Context) : AppRepository {
                         ?: _campsites.value.find { it.id == campsiteId }?.name.orEmpty()
                     val bookedDates = (doc.get("bookedDates") as? List<*>)
                         ?.mapNotNull { it as? String }
-                        ?: listOfNotNull(
-                            doc.getString("startDate"),
-                            doc.getString("endDate")
-                        ).filter { it.isNotBlank() }
+                        .orEmpty().ifEmpty {
+                            legacyBookingNights(doc.getString("startDate"), doc.getString("endDate"))
+                        }
 
                     Reservation(
                         id = doc.id,

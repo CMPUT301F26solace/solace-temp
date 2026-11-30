@@ -7,6 +7,14 @@
  */
 package com.example.solace_temp.ui.screens
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.solace_temp.data.campsiteCalendarDay
+import com.example.solace_temp.data.checkoutMillis
+import com.example.solace_temp.data.pastReservations
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -47,7 +55,20 @@ fun EntrantReservationsScreen(
     val context = LocalContext.current
 
     // Toggle between Active reservations (default for US 01.06.01) and Cancelled history for CSV downloads
-    var showCancelled by remember { mutableStateOf(false) }
+    var tab by rememberSaveable(profile.deviceId) { mutableStateOf(ReservationStatus.ACTIVE) }
+    var selectedId by rememberSaveable(profile.deviceId) { mutableStateOf<String?>(null) }
+    val today by produceState(initialValue = campsiteCalendarDay()) {
+        while (true) {
+            value = campsiteCalendarDay()
+            kotlinx.coroutines.delay(60_000L)
+        }
+    }
+    val history = remember(reservations, profile.deviceId, today) {
+        pastReservations(reservations, profile.deviceId, today)
+    }
+    val pastIds = remember(history) { history.map { it.id }.toSet() }
+    val showCancelled = tab == ReservationStatus.CANCELLED
+    val showPast = tab == ReservationStatus.PAST
 
     // State controlling cancellation confirmation and post-cancellation feedback dialogs
     var reservationPendingCancel by remember { mutableStateOf<Reservation?>(null) }
@@ -108,20 +129,24 @@ fun EntrantReservationsScreen(
 
     // Partition logged-in entrant's reservations into Active and Cancelled lists
     val activeReservations = reservations.filter {
-        it.entrantId == profile.deviceId && it.status == ReservationStatus.ACTIVE
+        it.entrantId == profile.deviceId && it.status == ReservationStatus.ACTIVE && it.id !in pastIds
     }
     val cancelledReservations = reservations
         .filter { it.entrantId == profile.deviceId && it.status == ReservationStatus.CANCELLED }
         .sortedByDescending { it.cancelledAtMillis ?: 0L }
 
-    val displayedReservations = if (showCancelled) cancelledReservations else activeReservations
+    val displayedReservations = when {
+        showPast -> history
+        showCancelled -> cancelledReservations
+        else -> activeReservations
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Text(
-                        text = if (showCancelled) "Cancelled Reservations" else "My Active Reservations",
+                        text = if (showPast) "My Past Reservations" else if (showCancelled) "Cancelled Reservations" else "My Active Reservations",
                         fontWeight = FontWeight.Bold
                     )
                 },
@@ -149,17 +174,23 @@ fun EntrantReservationsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 FilterChip(
-                    selected = !showCancelled,
-                    onClick = { showCancelled = false },
+                    selected = tab == ReservationStatus.ACTIVE,
+                    onClick = { tab = ReservationStatus.ACTIVE },
                     label = { Text("Active (${activeReservations.size})") }
                 )
                 FilterChip(
+                    selected = showPast,
+                    onClick = { tab = ReservationStatus.PAST },
+                    label = { Text("Past (${history.size})") }
+                )
+                FilterChip(
                     selected = showCancelled,
-                    onClick = { showCancelled = true },
+                    onClick = { tab = ReservationStatus.CANCELLED },
                     label = { Text("Cancelled (${cancelledReservations.size})") }
                 )
             }
@@ -170,7 +201,7 @@ fun EntrantReservationsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (showCancelled) "No cancelled reservations found." else "No active reservations found.",
+                        text = if (showPast) "No past reservations yet. Completed stays will appear here after checkout day." else if (showCancelled) "No cancelled reservations found." else "No active reservations found.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -185,16 +216,43 @@ fun EntrantReservationsScreen(
                 ) {
                     items(displayedReservations, key = { it.id }) { reservation ->
                         ReservationCard(
-                            reservation = reservation,
-                            onCancelClick = if (reservation.isUpcomingAndCancellable()) {
+                            reservation = if (showPast) reservation.copy(status = ReservationStatus.PAST,
+                                bookedDates = reservation.bookedDates.sorted()) else reservation,
+                            modifier = if (showPast) Modifier.clickable { selectedId = reservation.id } else Modifier,
+                            onCancelClick = if (!showPast && reservation.isUpcomingAndCancellable()) {
                                 { reservationPendingCancel = reservation }
                             } else null,
-                            onExportCsvClick = { triggerCsvExport(reservation) }
+                            onExportCsvClick = { triggerCsvExport(if (showPast) reservation.copy(status = ReservationStatus.PAST) else reservation) }
                         )
                     }
                 }
             }
         }
+    }
+
+    history.firstOrNull { it.id == selectedId }?.let { stay ->
+        val nights = stay.bookedDates.sorted()
+        val checkout = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date(requireNotNull(checkoutMillis(stay))))
+        AlertDialog(
+            onDismissRequest = { selectedId = null },
+            title = { Text("Past reservation details") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(stay.campsiteName.ifBlank { "Campsite Reservation" })
+                    Text("Check-in: ${nights.first()}\nCheck-out: $checkout")
+                    Text("Booked nights: ${nights.joinToString(", ")}")
+                    Text("Final status: Completed")
+                    Text("Confirmation ID: ${stay.id}")
+                    val price = stay.totalPrice?.let { java.lang.String.format(java.util.Locale.CANADA, "CAD %.2f", it) }
+                    Text("Total price: ${price ?: "Not recorded"}")
+                    Text("Rules accepted: ${if (stay.agreedToRules) "Yes" else "No"}")
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectedId = null }) { Text("Close") } }
+        )
     }
 
     // Step 1: Confirmation prompt before cancelling an active reservation
@@ -381,7 +439,7 @@ private fun ReservationCard(
                     shape = MaterialTheme.shapes.small
                 ) {
                     Text(
-                        text = reservation.status.name,
+                        text = if (reservation.status == ReservationStatus.PAST) "Completed" else reservation.status.name,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         color = if (isCancelled) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
