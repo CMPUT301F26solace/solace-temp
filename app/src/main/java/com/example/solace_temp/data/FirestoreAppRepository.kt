@@ -43,8 +43,6 @@ import com.example.solace_temp.validation.WaitingListRules
 import com.example.solace_temp.validation.WaitlistNotificationRules
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.storage.FirebaseStorage
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
